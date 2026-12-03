@@ -634,7 +634,7 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/status":
                 return self.send_json({"ready": bool(L.S["indices"]) and bool(U.U["cls"]), "progress": U.U["progress"], "time": L.S["time"],
                                        "classified": len(U.U["cls"]), "history": len(U.U["hist"]), "tape": len(F.STATE.get("stocks") or {}),
-                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "sec_ready": envfile.sec_ready(), "now": time.time()})
+                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "nse": dict(SMM.NSE_STATE), "sec_ready": envfile.sec_ready(), "now": time.time()})
             if u.path == "/api/horizon":
                 return self.send_json(horizon(q.get("range", "today")))
             if u.path == "/api/sector":
@@ -746,7 +746,20 @@ def boot():
     n = envfile.load()
     if n:
         log(f".env: {n} settings loaded")
-    U.U["list"] = U.nifty500()
+    try:
+        U.U["list"] = U.nifty500()
+    except Exception as e:                                   # NSE refused: start anyway, the US side works, and keep trying for India
+        U.U["list"] = {}
+        log(f"NSE did not answer for the Nifty 500 list ({e}). India will fill in when it does.")
+
+        def retry_list():
+            while not U.U["list"]:
+                time.sleep(120)
+                try:
+                    U.U["list"] = U.nifty500()
+                except Exception:
+                    pass
+        threading.Thread(target=retry_list, daemon=True).start()
     if U.CLS.exists():
         U.U["cls"] = json.loads(U.CLS.read_text())
     threading.Thread(target=L.run, kwargs={"log": log}, daemon=True).start()

@@ -40,7 +40,23 @@ def stats():
     return {"per_min": {h: sum(1 for t in dq if now - t < 60) for h, dq in CALLS.items()}, "rate_limited": BLOCKED["429"]}
 
 
+NSE_STATE = {"ok": None, "err": ""}            # whether NSE's site is answering this computer, shown on the India side
+
+
 def get(url, timeout=20):
+    if "nseindia.com" in url:
+        try:
+            data = _get(url, timeout)
+            NSE_STATE.update(ok=True, err="")
+            return data
+        except Exception as e:
+            code = getattr(e, "code", None)
+            NSE_STATE.update(ok=False, err=f"HTTP {code}" if code else type(e).__name__)
+            raise
+    return _get(url, timeout)
+
+
+def _get(url, timeout=20):
     _count(url)
     req = urllib.request.Request(url, headers=UA)
     if "yahoo" in url:

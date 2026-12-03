@@ -142,8 +142,9 @@ document.getElementById("mktnote").textContent = MK.id === "IN" ? "NSE · 09:15 
       const labTxt = s.lab === "done" ? "ready" : s.lab === "error" ? "stopped (see the terminal)" : (s.lab_msg || s.lab || "waiting");
       const busy = !s.ready || s.progress || (s.lab && !["done", "idle", ""].includes(s.lab));
       const w = $("warm");
-      w.innerHTML = busy ? `<i></i>Warming up${s.progress ? ": " + String(s.progress).slice(0, 48) : ""}` : "";
-      w.title = busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
+      const nseBad = MK.id === "IN" && s.nse && s.nse.ok === false;
+      w.innerHTML = nseBad ? `<i></i>NSE is not answering (${String(s.nse.err || "blocked").slice(0, 24)})` : busy ? `<i></i>Warming up${s.progress ? ": " + String(s.progress).slice(0, 48) : ""}` : "";
+      w.title = nseBad ? "NSE India's site is refusing this computer, so some India data is limited. The US side is not affected. The app retries by itself." : busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
       $("dstat").innerHTML = row("Live prices updated", age === null ? "waiting for the first prices" : age + " s ago") + row("Stocks with price history", s.history ?? "n/a") + row("Strategy lab", labTxt) +
         row("SEC contact", s.sec_ready ? '<span class="ok">set</span>' : '<span class="bad">not set</span>');
       return s;

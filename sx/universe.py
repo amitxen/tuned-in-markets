@@ -54,7 +54,14 @@ U = {"list": {}, "cls": {}, "hist": {}, "progress": ""}
 
 
 def nifty500():
-    b = M.get("https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv").decode()
+    cache = M.DATA / "nifty500.csv"                     # the last good copy: a blocked or slow NSE must not empty the India side
+    try:
+        b = M.get("https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv").decode()
+        cache.write_text(b, encoding="utf-8")
+    except Exception:
+        if not cache.exists():
+            raise
+        b = cache.read_text(encoding="utf-8")
     return {r["Symbol"]: {"name": r["Company Name"], "industry": r["Industry"]} for r in csv.DictReader(io.StringIO(b))}
 
 

@@ -17,6 +17,9 @@ HOLI = DATA / "holidays.json"
 
 
 def get(url, timeout=20):
+    if "nseindia.com" in url:
+        from sm import market as _sm                       # same call, so the app knows whether NSE is answering
+        return _sm.get(url, timeout)
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
