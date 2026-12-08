@@ -38,12 +38,6 @@ import scan as SCAN
 from lt import screen as LTSC
 from lt import stock as LTS
 from lt import watch as LTW
-from us import feed as UF
-from us import lab as ULAB
-from us import research as USR
-from us import sector as USC
-from us import news as USN
-from us import universe as UU
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8810
@@ -446,47 +440,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def us(self, u, q):
-        """The US market: same endpoints and JSON shapes as the India ones, answered by the us/ engine."""
-        p = u.path
-        if p == "/api/sm/live":
-            return UF.snapshot(paths=q.get("paths", "1") == "1")
-        if p == "/api/sm/chart":
-            return UF.chart(q.get("sym", "SPX").upper(), q.get("tf", "5m"))
-        if p == "/api/sm/quote":
-            return UF.quote(q.get("sym", "SPX").upper())
-        if p == "/api/status":
-            return USC.status()
-        if p == "/api/horizon":
-            return USC.horizon(q.get("range", "today"))
-        if p == "/api/sector":
-            return USC.sector_view(q.get("name", "Tech"), q.get("range", "today"))
-        if p == "/api/stock":
-            return USC.stock_view(q.get("sym", "AAPL"))
-        if p == "/api/search":
-            return USC.search(q.get("q", ""))
-        if p == "/api/chart":
-            return USC.chart(q.get("sym", "AAPL"), q.get("tf", "5m"))
-        if p == "/api/tick":
-            return USC.tick([x for x in q.get("syms", "").split(",") if x][:150])
-        if p == "/api/research":
-            sym = q.get("sym", "").upper()
-            if not sym or sym in UU.INDICES or sym.startswith("^"):
-                return {"error": "indices have no company report"}
-            return USR.report(sym, fresh=q.get("fresh") == "1")
-        if p == "/api/lab/swing":
-            return ULAB.summary()
-        if p == "/api/lab/trades":
-            sym = q.get("sym", "").upper()
-            if sym in UU.INDICES or sym.startswith("^"):
-                return {"trades": [], "note": "Indices have no swing system. Open a stock to see its trades."}
-            if not ULAB.STATE["ready"]:
-                return {"trades": [], "note": "The US strategy lab is still being built (first run, about 15 minutes)."}
-            return ULAB.swing_live().trades_for(sym, q.get("strat") or None, q.get("exit") or None)
-        if p.startswith("/api/lab/"):
-            return {"trades": [], "list": [], "exits": {}}
-        return None
-
     def gate(self, u, q):
         """Optional access key for when the dashboard is opened through a tunnel (Cloudflare, ngrok): set TUNED_KEY in .env.
         A browser on this Mac is never asked. A request that came through a tunnel carries forwarding headers and must hold the key:
@@ -524,14 +477,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json({"error": "blocked"}, 403)
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            mk = "US" if q.get("mkt") == "US" else "IN"
-            if u.path == "/api/settings":
-                name, mail = str(body.get("name", "")).strip()[:80], str(body.get("email", "")).strip()[:120]
-                if not name or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", mail):
-                    return self.send_json({"error": "Enter your name and a real email address."}, 400)
-                envfile.save("SEC_CONTACT_NAME", name)
-                envfile.save("SEC_CONTACT_EMAIL", mail)
-                return self.send_json({"ok": True, "sec_ready": True})
+            mk = "IN"
             if u.path == "/api/lt/watch":
                 act, sym = body.get("action"), body.get("sym", "")
                 if act == "add":
@@ -563,14 +509,12 @@ class Handler(SimpleHTTPRequestHandler):
                 except ImportError:
                     mb = None
                 return self.send_json({"threads": threading.active_count(), "rss_mb": mb, **SMM.stats()})
-            if u.path == "/api/settings":
-                return self.send_json({"sec_ready": envfile.sec_ready(), "sec_name": os.environ.get("SEC_CONTACT_NAME", ""), "sec_email": os.environ.get("SEC_CONTACT_EMAIL", "")})
             if u.path == "/api/deep":
-                mk = "US" if q.get("mkt") == "US" else "IN"
+                mk = "IN"
                 sym = q.get("sym", "").upper()
                 return self.send_json(DEEP.start(mk, sym) if q.get("action") == "start" else DEEP.status(mk, sym))
             if u.path.startswith("/api/lt/"):
-                mk = "US" if q.get("mkt") == "US" else "IN"
+                mk = "IN"
                 if u.path == "/api/lt/stock":
                     return self.send_json(LTS.detail(mk, q.get("sym", ""), fresh=q.get("fresh") == "1"))
                 if u.path == "/api/lt/screen":
@@ -586,16 +530,12 @@ class Handler(SimpleHTTPRequestHandler):
                 if u.path == "/api/in/deals":
                     return self.send_json(INF.deals(q.get("sym"), limit=12))
             if u.path == "/api/breadth":
-                return self.send_json(BR.view("US" if q.get("mkt") == "US" else "IN"))
+                return self.send_json(BR.view("IN"))
             if u.path == "/api/alerts":
-                return self.send_json(ALERTS.view("US" if q.get("mkt") == "US" else "IN", int(q.get("since", 0) or 0)))
+                return self.send_json(ALERTS.view("IN", int(q.get("since", 0) or 0)))
             if u.path == "/api/scan":
-                mk = "US" if q.get("mkt") == "US" else "IN"
+                mk = "IN"
                 return self.send_json(SCAN.view(mk, q.get("kind", "stocks"), float(q["min"]) if q.get("min") not in (None, "") else None, 25, q.get("q", "")))
-            if q.get("mkt") == "US" and u.path.startswith("/api/"):
-                out = self.us(u, q)
-                if out is not None:
-                    return self.send_json(out)
             # Smart Money
             if u.path == "/api/sm/live":
                 return self.send_json(F.snapshot(paths=q.get("paths", "1") == "1"))
@@ -634,7 +574,7 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/status":
                 return self.send_json({"ready": bool(L.S["indices"]) and bool(U.U["cls"]), "progress": U.U["progress"], "time": L.S["time"],
                                        "classified": len(U.U["cls"]), "history": len(U.U["hist"]), "tape": len(F.STATE.get("stocks") or {}),
-                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "nse": dict(SMM.NSE_STATE), "sec_ready": envfile.sec_ready(), "now": time.time()})
+                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "nse": dict(SMM.NSE_STATE), "now": time.time()})
             if u.path == "/api/horizon":
                 return self.send_json(horizon(q.get("range", "today")))
             if u.path == "/api/sector":
@@ -659,57 +599,6 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
 
-def boot_us(log):
-    """The US engine runs beside the India one. It never stops India: every step is on its own thread and is allowed to fail."""
-    def us_lists():
-        while True:
-            try:
-                UU.load_lists()
-                USC.classify()
-                break
-            except Exception as e:
-                log(f"US lists: {type(e).__name__}: {e}")
-                UU.U["progress"] = f"could not read the US stock lists ({type(e).__name__}: {e}). Trying again in a minute"
-                time.sleep(60)
-        threading.Thread(target=UF.run, kwargs={"log": log}, daemon=True).start()
-        threading.Thread(target=USC.run, kwargs={"log": log}, daemon=True).start()
-        for _ in range(60):                            # the live tape first: history waits for its first prices (at most 5 minutes)
-            if UF.STATE["stocks"]:
-                break
-            time.sleep(5)
-        while True:
-            try:
-                UU.build_history(log)
-            except Exception as e:
-                log(f"US history: {e}")
-            time.sleep(3600)
-
-    def us_warm():
-        while True:
-            try:
-                USN.warm([s["name"] for s in UU.SECTORS])
-                USC._C["mk"] = (time.time(), USN.market())
-            except Exception as e:
-                log(f"US news: {e}")
-            time.sleep(600)
-    threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
-    threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
-    threading.Thread(target=ULAB.run, kwargs={"log": log}, daemon=True).start()
-    def lt_us():
-        """The US screener waits for the live tape and the price history, then builds from SEC figures (about a minute); weekly refresh."""
-        for _ in range(240):
-            if UF.STATE["stocks"] and len(UU.U["hist"]) >= 1400:
-                break
-            time.sleep(5)
-        while True:
-            LTSC.ensure("US", log)
-            time.sleep(6 * 3600)
-    threading.Thread(target=lt_us, daemon=True).start()
-    threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
-    threading.Thread(target=us_lists, daemon=True).start()
-    threading.Thread(target=us_warm, daemon=True).start()
-
-
 LABIN = {"phase": "waiting", "msg": "waiting for the live prices"}
 
 
@@ -719,13 +608,10 @@ def lab_in_setup(log):
     while True:
         try:
             if not LSL.OUT.exists() or time.time() - LSL.OUT.stat().st_mtime > 7 * 86400:
-                for _ in range(120):                    # the live tape first, then wait until the US lab is not building (one big download at a time)
+                for _ in range(120):                    # the live tape first
                     if L.S.get("time"):
                         break
                     time.sleep(5)
-                while ULAB.STATE["phase"] in ("download", "backtest", "summary"):
-                    LABIN.update(msg="waiting for the US lab to finish its download first")
-                    time.sleep(20)
                 LABIN.update(phase="download", msg="downloading five years of daily bars for the Nifty 500")
                 syms = list(LB.INDICES) + LB.universe()
                 LB.fetch_all(syms, tfs=("1d",), fresh_hours=12, log=lambda m: LABIN.update(msg=m))
@@ -748,7 +634,7 @@ def boot():
         log(f".env: {n} settings loaded")
     try:
         U.U["list"] = U.nifty500()
-    except Exception as e:                                   # NSE refused: start anyway, the US side works, and keep trying for India
+    except Exception as e:                                   # NSE refused: start anyway and keep trying
         U.U["list"] = {}
         log(f"NSE did not answer for the Nifty 500 list ({e}). India will fill in when it does.")
 
@@ -767,7 +653,9 @@ def boot():
     threading.Thread(target=LV.run, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=SW.run, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=lab_in_setup, args=(log,), daemon=True).start()
-    boot_us(log)
+    threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
+    threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
+    threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
 
 
     def slow():

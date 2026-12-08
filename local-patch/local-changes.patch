@@ -1,0 +1,1358 @@
+diff --git a/alerts.py b/alerts.py
+index c73b4e8..3d15425 100644
+--- a/alerts.py
++++ b/alerts.py
+@@ -1,6 +1,6 @@
+-"""Alerts: what changed on the tape since the last look, for both markets.
++"""Alerts: what changed on the tape since the last look.
+ 
+-Every 15 seconds the live tape (every F&O stock in India, every S&P 500 and Nasdaq-100 stock in the US) is compared
++Every 15 seconds the live tape (every F&O stock in India) is compared
+ with the previous look. An alert is something that newly happened:
+   STRUCTURE  a stock's latest 5-minute structure break is new (BOS = trend continues, CHoCH = first sign of a turn)
+   SWEEP      price took out the previous day's high (PDH) or low (PDL) for the first time today
+@@ -15,21 +15,19 @@ from collections import deque
+ 
+ from sm import feed as IN
+ from sm import market as SM
+-from us import feed as UF
+-from us import market as USM
+ 
+-LOG = {"IN": deque(maxlen=400), "US": deque(maxlen=400)}
+-SEEN = {"IN": {}, "US": {}}
++LOG = {"IN": deque(maxlen=400)}
++SEEN = {"IN": {}}
+ LOCK = threading.Lock()
+ SEQ = {"n": 0}
+ 
+ 
+ def _tape(mk):
+-    return (IN.STATE if mk == "IN" else UF.STATE)
++    return IN.STATE
+ 
+ 
+ def _open(mk):
+-    return SM.is_open() if mk == "IN" else USM.is_open()
++    return SM.is_open()
+ 
+ 
+ def _emit(mk, sym, kind, text, direction, ltp, pct):
+@@ -41,7 +39,7 @@ def _emit(mk, sym, kind, text, direction, ltp, pct):
+ def look(mk):
+     st = _tape(mk)
+     seen, first = SEEN[mk], not SEEN[mk].get("_ready")
+-    day = (SM.now_ist() if mk == "IN" else USM.now_et()).date().isoformat()
++    day = SM.now_ist().date().isoformat()
+     if seen.get("_day") != day:
+         seen.clear()
+         seen["_day"] = day
+@@ -81,7 +79,7 @@ def look(mk):
+ 
+ def run(log=print):
+     while True:
+-        for mk in ("IN", "US"):
++        for mk in ("IN",):
+             try:
+                 if _tape(mk)["stocks"]:
+                     look(mk)
+diff --git a/app.py b/app.py
+index 851a398..980c774 100644
+--- a/app.py
++++ b/app.py
+@@ -38,12 +38,6 @@ import scan as SCAN
+ from lt import screen as LTSC
+ from lt import stock as LTS
+ from lt import watch as LTW
+-from us import feed as UF
+-from us import lab as ULAB
+-from us import research as USR
+-from us import sector as USC
+-from us import news as USN
+-from us import universe as UU
+ 
+ ROOT = Path(__file__).resolve().parent
+ PORT = 8810
+@@ -446,47 +440,6 @@ class Handler(SimpleHTTPRequestHandler):
+         self.end_headers()
+         self.wfile.write(body)
+ 
+-    def us(self, u, q):
+-        """The US market: same endpoints and JSON shapes as the India ones, answered by the us/ engine."""
+-        p = u.path
+-        if p == "/api/sm/live":
+-            return UF.snapshot(paths=q.get("paths", "1") == "1")
+-        if p == "/api/sm/chart":
+-            return UF.chart(q.get("sym", "SPX").upper(), q.get("tf", "5m"))
+-        if p == "/api/sm/quote":
+-            return UF.quote(q.get("sym", "SPX").upper())
+-        if p == "/api/status":
+-            return USC.status()
+-        if p == "/api/horizon":
+-            return USC.horizon(q.get("range", "today"))
+-        if p == "/api/sector":
+-            return USC.sector_view(q.get("name", "Tech"), q.get("range", "today"))
+-        if p == "/api/stock":
+-            return USC.stock_view(q.get("sym", "AAPL"))
+-        if p == "/api/search":
+-            return USC.search(q.get("q", ""))
+-        if p == "/api/chart":
+-            return USC.chart(q.get("sym", "AAPL"), q.get("tf", "5m"))
+-        if p == "/api/tick":
+-            return USC.tick([x for x in q.get("syms", "").split(",") if x][:150])
+-        if p == "/api/research":
+-            sym = q.get("sym", "").upper()
+-            if not sym or sym in UU.INDICES or sym.startswith("^"):
+-                return {"error": "indices have no company report"}
+-            return USR.report(sym, fresh=q.get("fresh") == "1")
+-        if p == "/api/lab/swing":
+-            return ULAB.summary()
+-        if p == "/api/lab/trades":
+-            sym = q.get("sym", "").upper()
+-            if sym in UU.INDICES or sym.startswith("^"):
+-                return {"trades": [], "note": "Indices have no swing system. Open a stock to see its trades."}
+-            if not ULAB.STATE["ready"]:
+-                return {"trades": [], "note": "The US strategy lab is still being built (first run, about 15 minutes)."}
+-            return ULAB.swing_live().trades_for(sym, q.get("strat") or None, q.get("exit") or None)
+-        if p.startswith("/api/lab/"):
+-            return {"trades": [], "list": [], "exits": {}}
+-        return None
+-
+     def gate(self, u, q):
+         """Optional access key for when the dashboard is opened through a tunnel (Cloudflare, ngrok): set TUNED_KEY in .env.
+         A browser on this Mac is never asked. A request that came through a tunnel carries forwarding headers and must hold the key:
+@@ -524,14 +477,7 @@ class Handler(SimpleHTTPRequestHandler):
+             return self.send_json({"error": "blocked"}, 403)
+         try:
+             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+-            mk = "US" if q.get("mkt") == "US" else "IN"
+-            if u.path == "/api/settings":
+-                name, mail = str(body.get("name", "")).strip()[:80], str(body.get("email", "")).strip()[:120]
+-                if not name or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", mail):
+-                    return self.send_json({"error": "Enter your name and a real email address."}, 400)
+-                envfile.save("SEC_CONTACT_NAME", name)
+-                envfile.save("SEC_CONTACT_EMAIL", mail)
+-                return self.send_json({"ok": True, "sec_ready": True})
++            mk = "IN"
+             if u.path == "/api/lt/watch":
+                 act, sym = body.get("action"), body.get("sym", "")
+                 if act == "add":
+@@ -563,14 +509,12 @@ class Handler(SimpleHTTPRequestHandler):
+                 except ImportError:
+                     mb = None
+                 return self.send_json({"threads": threading.active_count(), "rss_mb": mb, **SMM.stats()})
+-            if u.path == "/api/settings":
+-                return self.send_json({"sec_ready": envfile.sec_ready(), "sec_name": os.environ.get("SEC_CONTACT_NAME", ""), "sec_email": os.environ.get("SEC_CONTACT_EMAIL", "")})
+             if u.path == "/api/deep":
+-                mk = "US" if q.get("mkt") == "US" else "IN"
++                mk = "IN"
+                 sym = q.get("sym", "").upper()
+                 return self.send_json(DEEP.start(mk, sym) if q.get("action") == "start" else DEEP.status(mk, sym))
+             if u.path.startswith("/api/lt/"):
+-                mk = "US" if q.get("mkt") == "US" else "IN"
++                mk = "IN"
+                 if u.path == "/api/lt/stock":
+                     return self.send_json(LTS.detail(mk, q.get("sym", ""), fresh=q.get("fresh") == "1"))
+                 if u.path == "/api/lt/screen":
+@@ -586,16 +530,12 @@ class Handler(SimpleHTTPRequestHandler):
+                 if u.path == "/api/in/deals":
+                     return self.send_json(INF.deals(q.get("sym"), limit=12))
+             if u.path == "/api/breadth":
+-                return self.send_json(BR.view("US" if q.get("mkt") == "US" else "IN"))
++                return self.send_json(BR.view("IN"))
+             if u.path == "/api/alerts":
+-                return self.send_json(ALERTS.view("US" if q.get("mkt") == "US" else "IN", int(q.get("since", 0) or 0)))
++                return self.send_json(ALERTS.view("IN", int(q.get("since", 0) or 0)))
+             if u.path == "/api/scan":
+-                mk = "US" if q.get("mkt") == "US" else "IN"
++                mk = "IN"
+                 return self.send_json(SCAN.view(mk, q.get("kind", "stocks"), float(q["min"]) if q.get("min") not in (None, "") else None, 25, q.get("q", "")))
+-            if q.get("mkt") == "US" and u.path.startswith("/api/"):
+-                out = self.us(u, q)
+-                if out is not None:
+-                    return self.send_json(out)
+             # Smart Money
+             if u.path == "/api/sm/live":
+                 return self.send_json(F.snapshot(paths=q.get("paths", "1") == "1"))
+@@ -634,7 +574,7 @@ class Handler(SimpleHTTPRequestHandler):
+             if u.path == "/api/status":
+                 return self.send_json({"ready": bool(L.S["indices"]) and bool(U.U["cls"]), "progress": U.U["progress"], "time": L.S["time"],
+                                        "classified": len(U.U["cls"]), "history": len(U.U["hist"]), "tape": len(F.STATE.get("stocks") or {}),
+-                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "nse": dict(SMM.NSE_STATE), "sec_ready": envfile.sec_ready(), "now": time.time()})
++                                       "lab": LABIN["phase"], "lab_msg": LABIN["msg"], "nse": dict(SMM.NSE_STATE), "now": time.time()})
+             if u.path == "/api/horizon":
+                 return self.send_json(horizon(q.get("range", "today")))
+             if u.path == "/api/sector":
+@@ -659,57 +599,6 @@ class Handler(SimpleHTTPRequestHandler):
+         return super().do_GET()
+ 
+ 
+-def boot_us(log):
+-    """The US engine runs beside the India one. It never stops India: every step is on its own thread and is allowed to fail."""
+-    def us_lists():
+-        while True:
+-            try:
+-                UU.load_lists()
+-                USC.classify()
+-                break
+-            except Exception as e:
+-                log(f"US lists: {type(e).__name__}: {e}")
+-                UU.U["progress"] = f"could not read the US stock lists ({type(e).__name__}: {e}). Trying again in a minute"
+-                time.sleep(60)
+-        threading.Thread(target=UF.run, kwargs={"log": log}, daemon=True).start()
+-        threading.Thread(target=USC.run, kwargs={"log": log}, daemon=True).start()
+-        for _ in range(60):                            # the live tape first: history waits for its first prices (at most 5 minutes)
+-            if UF.STATE["stocks"]:
+-                break
+-            time.sleep(5)
+-        while True:
+-            try:
+-                UU.build_history(log)
+-            except Exception as e:
+-                log(f"US history: {e}")
+-            time.sleep(3600)
+-
+-    def us_warm():
+-        while True:
+-            try:
+-                USN.warm([s["name"] for s in UU.SECTORS])
+-                USC._C["mk"] = (time.time(), USN.market())
+-            except Exception as e:
+-                log(f"US news: {e}")
+-            time.sleep(600)
+-    threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
+-    threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
+-    threading.Thread(target=ULAB.run, kwargs={"log": log}, daemon=True).start()
+-    def lt_us():
+-        """The US screener waits for the live tape and the price history, then builds from SEC figures (about a minute); weekly refresh."""
+-        for _ in range(240):
+-            if UF.STATE["stocks"] and len(UU.U["hist"]) >= 1400:
+-                break
+-            time.sleep(5)
+-        while True:
+-            LTSC.ensure("US", log)
+-            time.sleep(6 * 3600)
+-    threading.Thread(target=lt_us, daemon=True).start()
+-    threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
+-    threading.Thread(target=us_lists, daemon=True).start()
+-    threading.Thread(target=us_warm, daemon=True).start()
+-
+-
+ LABIN = {"phase": "waiting", "msg": "waiting for the live prices"}
+ 
+ 
+@@ -719,13 +608,10 @@ def lab_in_setup(log):
+     while True:
+         try:
+             if not LSL.OUT.exists() or time.time() - LSL.OUT.stat().st_mtime > 7 * 86400:
+-                for _ in range(120):                    # the live tape first, then wait until the US lab is not building (one big download at a time)
++                for _ in range(120):                    # the live tape first
+                     if L.S.get("time"):
+                         break
+                     time.sleep(5)
+-                while ULAB.STATE["phase"] in ("download", "backtest", "summary"):
+-                    LABIN.update(msg="waiting for the US lab to finish its download first")
+-                    time.sleep(20)
+                 LABIN.update(phase="download", msg="downloading five years of daily bars for the Nifty 500")
+                 syms = list(LB.INDICES) + LB.universe()
+                 LB.fetch_all(syms, tfs=("1d",), fresh_hours=12, log=lambda m: LABIN.update(msg=m))
+@@ -748,7 +634,7 @@ def boot():
+         log(f".env: {n} settings loaded")
+     try:
+         U.U["list"] = U.nifty500()
+-    except Exception as e:                                   # NSE refused: start anyway, the US side works, and keep trying for India
++    except Exception as e:                                   # NSE refused: start anyway and keep trying
+         U.U["list"] = {}
+         log(f"NSE did not answer for the Nifty 500 list ({e}). India will fill in when it does.")
+ 
+@@ -767,7 +653,9 @@ def boot():
+     threading.Thread(target=LV.run, kwargs={"log": log}, daemon=True).start()
+     threading.Thread(target=SW.run, kwargs={"log": log}, daemon=True).start()
+     threading.Thread(target=lab_in_setup, args=(log,), daemon=True).start()
+-    boot_us(log)
++    threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
++    threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
++    threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
+ 
+ 
+     def slow():
+diff --git a/breadth.py b/breadth.py
+index 13edec5..455ecfb 100644
+--- a/breadth.py
++++ b/breadth.py
+@@ -1,6 +1,6 @@
+ """Market breadth: how healthy the market is underneath the index.
+ 
+-For the S&P 1500 (US) or the Nifty 500 (India): the share of stocks above their 200-day and 50-day averages, how many are at a
++For the Nifty 500: the share of stocks above their 200-day and 50-day averages, how many are at a
+ 52-week high or low, how many rose and fell today, and the market's fear gauge (VIX, or India VIX). Each close the day's reading is
+ saved, so the page can draw the advance-decline line and the trend of the 200-day share over time. All of it comes from the daily bars
+ and live prices the dashboard already holds; nothing is estimated."""
+@@ -13,30 +13,23 @@ import pandas as pd
+ 
+ from sm import feed as IN
+ from sm import market as SM
+-from us import market as USM
+ 
+-CACHE = {"US": {"t": 0, "v": None}, "IN": {"t": 0, "v": None}}
++CACHE = {"IN": {"t": 0, "v": None}}
+ LOCK = threading.Lock()
+-VIX = {"US": "^VIX", "IN": "^INDIAVIX"}
++VIX = {"IN": "^INDIAVIX"}
+ 
+ 
+ def _universe(mk):
+-    if mk == "US":
+-        from us import sector as SC
+-        from us import universe as U
+-        return U.U["hist"], list(U.U["list"]), (lambda s: SC.price(s)), "IDX:^GSPC"
+     from sx import live as L
+     from sx import universe as IU
+     return IU.U["hist"], list(IU.U["list"]), (lambda s: L.price(s)), "IDX:NIFTY 50"
+ 
+ 
+ def _open(mk):
+-    return USM.is_open() if mk == "US" else SM.is_open()
++    return SM.is_open()
+ 
+ 
+ def last_session(mk):
+-    if mk == "US":
+-        return USM.last_session().isoformat()
+     d = SM.now_ist().date()
+     hol = SM.holidays()
+     while not SM.is_trading_day(d, hol):
+@@ -89,7 +82,7 @@ def compute(mk):
+         pass
+     return {"n": n, "above200": round(a200 / n200 * 100, 1) if n200 else None, "above50": round(a50 / n50 * 100, 1) if n50 else None, "n200": n200,
+             "new_highs": int(nh), "new_lows": int(nl), "near_high": int(near), "adv": int(adv), "dec": int(dec), "flat": int(flat), "vix": vix,
+-            "universe": "S&P 1500" if mk == "US" else "Nifty 500", "session": last_session(mk), "open": _open(mk)}
++            "universe": "Nifty 500", "session": last_session(mk), "open": _open(mk)}
+ 
+ 
+ def record(mk, v):
+diff --git a/deep.py b/deep.py
+index edf6e6f..b56a9af 100644
+--- a/deep.py
++++ b/deep.py
+@@ -14,7 +14,6 @@ from datetime import timedelta
+ from pathlib import Path
+ 
+ from sm import market as SM
+-from us import market as USM
+ 
+ ROOT = Path(__file__).resolve().parent
+ OUT = SM.DATA / "deep"
+@@ -37,17 +36,16 @@ def llm_ready():
+ 
+ 
+ def ticker(mk, sym):
+-    """Yahoo-style ticker, which TradingAgents resolves per market: RELIANCE.NS in India, plain AAPL / BRK-B in the US."""
+-    sym = sym.upper().replace(".", "-") if mk == "US" else sym.upper()
+-    return sym if mk == "US" or sym.startswith("^") else sym + ".NS"
++    """Yahoo-style ticker, which TradingAgents resolves: RELIANCE.NS for an NSE stock."""
++    sym = sym.upper()
++    return sym if sym.startswith("^") else sym + ".NS"
+ 
+ 
+ def trade_date(mk):
+-    d = USM.last_session() if mk == "US" else SM.now_ist().date()
+-    if mk == "IN":
+-        hol = SM.holidays()
+-        while not SM.is_trading_day(d, hol):
+-            d -= timedelta(days=1)
++    d = SM.now_ist().date()
++    hol = SM.holidays()
++    while not SM.is_trading_day(d, hol):
++        d -= timedelta(days=1)
+     return d.isoformat()
+ 
+ 
+diff --git a/envfile.py b/envfile.py
+index 3184a3e..6acbcef 100644
+--- a/envfile.py
++++ b/envfile.py
+@@ -35,19 +35,3 @@ def save(key, value, path=None):
+         out.append(f"{key}={value}")
+     p.write_text("\n".join(out) + "\n")
+     os.environ[key] = value
+-
+-
+-def sec_user_agent():
+-    """SEC asks every automated client to name itself and give a contact. Each user supplies their own (SEC_CONTACT_NAME, SEC_CONTACT_EMAIL)."""
+-    name, mail = os.environ.get("SEC_CONTACT_NAME", "").strip(), os.environ.get("SEC_CONTACT_EMAIL", "").strip()
+-    if name and mail:
+-        return f"TunedInMarkets personal-use research ({name} {mail})"
+-    return "TunedInMarkets personal-use research app"
+-
+-
+-def sec_ready():
+-    return bool(os.environ.get("SEC_CONTACT_NAME", "").strip() and "@" in os.environ.get("SEC_CONTACT_EMAIL", ""))
+-
+-
+-def sec_headers():
+-    return {"User-Agent": sec_user_agent(), "Accept-Encoding": "identity"}
+diff --git a/install.bat b/install.bat
+index ba2f6c8..3dd5879 100644
+--- a/install.bat
++++ b/install.bat
+@@ -11,7 +11,6 @@ echo Setting up a private Python environment...
+ .venv\Scripts\python -m pip install -q -r requirements.txt
+ if not exist data mkdir data
+ if not exist .env copy .env.example .env >nul
+-.venv\Scripts\python tools\setup_contact.py
+ echo.
+ echo Installed. Start Tuned in Markets by double-clicking run.bat
+ echo The first start builds your data and the strategy lab in the background. Give it 30 to 40 minutes the very first time.
+diff --git a/install.sh b/install.sh
+index 800904b..b238885 100644
+--- a/install.sh
++++ b/install.sh
+@@ -12,7 +12,6 @@ echo "Setting up a private Python environment..."
+ .venv/bin/python -m pip install -q -r requirements.txt
+ mkdir -p data
+ [ -f .env ] || cp .env.example .env
+-.venv/bin/python tools/setup_contact.py
+ echo
+ echo "Installed. Start Tuned in Markets with:  ./run.sh"
+ echo "The first start builds your data and the strategy lab in the background. Give it 30 to 40 minutes the very first time."
+diff --git a/lab/bars.py b/lab/bars.py
+index a5e649e..466d743 100644
+--- a/lab/bars.py
++++ b/lab/bars.py
+@@ -11,9 +11,8 @@ from pathlib import Path
+ import pandas as pd
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+-from sm import market as _M          # noqa: E402
++from sm import market as M          # noqa: E402
+ from . import mk                     # noqa: E402
+-M = mk.M if mk.US else _M
+ 
+ ROOT = M.DATA / mk.BARS
+ INDICES = mk.INDICES
+@@ -25,9 +24,7 @@ def yahoo(sym):
+ 
+ 
+ def universe():
+-    """Nifty 500 plus every F&O stock (NSE's own lists); for the US copy, the S&P 1500."""
+-    if mk.US:
+-        return mk.universe()
++    """Nifty 500 plus every F&O stock (NSE's own lists)."""
+     b = M.get("https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv").decode()
+     syms = {r["Symbol"] for r in csv.DictReader(io.StringIO(b))}
+     try:
+diff --git a/lab/mk.py b/lab/mk.py
+index c1c85c3..e32a91d 100644
+--- a/lab/mk.py
++++ b/lab/mk.py
+@@ -1,54 +1,24 @@
+-"""Which market this copy of the swing lab runs for. The India lab imports as `lab`; the US lab is the very same
+-files loaded a second time as `lab_us` (see us/lab.py), so every module reads its market's settings from here
+-and the rules, simulator and tables are written once."""
++"""Market settings for the swing lab (India / NSE): every module reads them from here."""
+ import json
+ 
+-US = __package__ == "lab_us"
++US = False
+ 
+-if US:
+-    from us import market as M
+-    from us import universe as _U
+-    BARS, BENCH, TRADES, SUMMARY, CLS = "us_bars", "SPX", "us_swing_trades.pkl", "us_swing_summary.json", "us_classification.json"
+-    INDICES = {"SPX": "^GSPC", "NDX": "^NDX", "DJI": "^DJI", "RUT": "^RUT", "VIX": "^VIX"}
+-    SUFFIX, TZ, VAL, MCAP = "", M.ET, 1e6, 1e6
+-    # round trip: slippage 0.05% a side, SEC and FINRA fees on the sell (a few thousandths of a percent); no commission
+-    COST = 0.001 + 0.0000278 + 0.00002
+-    SIZE = [(50000, "Large cap ($50B+)"), (10000, "Mid cap ($10-50B)"), (1, "Small cap (< $10B)")]
+-    LIQ = ([0, 20, 100, 500, 1e9], ["Turnover < $20M/day", "$20-100M/day", "$100-500M/day", "$500M+/day"])
+-    BENCH_NAME, RS_TITLE, RS_WEAK = "S&P 500", "Strength vs S&P 500 (3 months)", "Weaker than the S&P 500"
+-    CAND = {"strat": "VCP tightening break", "exit": "rr3_40", "k": 10,
+-            "label": "VCP tightening break · S&P 500 above 200-DMA · 3R / 40 days",
+-            "rules": ["Universe: S&P 1500 (large, mid and small caps), cash account, longs only",
+-                      "Market filter: buy only while the S&P 500 closes above its 200-day average",
+-                      "Stock trend: close > 200 SMA, 50 SMA > 200 SMA, 20 EMA > 50 SMA",
+-                      "Setup: within 8% of the 52-week high, the last 10 days' range under 3.6 × ATR (tightening)",
+-                      "Trigger: close above the 10-day high on volume ≥ 1.3 × the 50-day average; buy next day's open",
+-                      "Stop: under the 10-day low (−0.3 ATR); target 3 × risk; exit after 40 trading days at the latest",
+-                      "Up to 10 positions of 10% each; when several trigger, take the strongest vs the S&P 500 (63-day relative strength) first"]}
++from sm import market as M
++BARS, BENCH, TRADES, SUMMARY, CLS = "bars", "NIFTY", "swing_trades.pkl", "swing_summary.json", "classification.json"
++INDICES = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "SENSEX": "^BSESN", "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
++           "MIDCPNIFTY": "NIFTY_MID_SELECT.NS", "NIFTYIT": "^CNXIT", "NIFTYAUTO": "^CNXAUTO", "NIFTYPHARMA": "^CNXPHARMA",
++           "NIFTYMETAL": "^CNXMETAL", "NIFTYFMCG": "^CNXFMCG", "NIFTYREALTY": "^CNXREALTY", "NIFTYENERGY": "^CNXENERGY",
++           "NIFTYPSUBANK": "^CNXPSUBANK", "NIFTYINFRA": "^CNXINFRA", "NIFTYMIDCAP": "NIFTY_MIDCAP_100.NS", "INDIAVIX": "^INDIAVIX"}
++SUFFIX, TZ, VAL, MCAP = ".NS", M.IST, 1e7, 1e7
++COST = None                     # computed in swing.py from the Indian delivery charges
++SIZE = [(50000, "Large cap (₹50k cr+)"), (15000, "Mid cap (₹15–50k cr)"), (1, "Small cap (< ₹15k cr)")]
++LIQ = ([0, 10, 30, 100, 1e9], ["Turnover < ₹10 cr/day", "₹10–30 cr/day", "₹30–100 cr/day", "₹100 cr+/day"])
++BENCH_NAME, RS_TITLE, RS_WEAK = "Nifty 50", "Strength vs Nifty (3 months)", "Weaker than Nifty"
++CAND = None                     # defined in swing_live.py
+ 
+-    def universe():
+-        return sorted(_U.U["list"])
++def universe():
++    return None
+ 
+-    def now():
+-        return M.now_et()
+-    AFTER_CLOSE = 17
+-else:
+-    from sm import market as M
+-    BARS, BENCH, TRADES, SUMMARY, CLS = "bars", "NIFTY", "swing_trades.pkl", "swing_summary.json", "classification.json"
+-    INDICES = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "SENSEX": "^BSESN", "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
+-               "MIDCPNIFTY": "NIFTY_MID_SELECT.NS", "NIFTYIT": "^CNXIT", "NIFTYAUTO": "^CNXAUTO", "NIFTYPHARMA": "^CNXPHARMA",
+-               "NIFTYMETAL": "^CNXMETAL", "NIFTYFMCG": "^CNXFMCG", "NIFTYREALTY": "^CNXREALTY", "NIFTYENERGY": "^CNXENERGY",
+-               "NIFTYPSUBANK": "^CNXPSUBANK", "NIFTYINFRA": "^CNXINFRA", "NIFTYMIDCAP": "NIFTY_MIDCAP_100.NS", "INDIAVIX": "^INDIAVIX"}
+-    SUFFIX, TZ, VAL, MCAP = ".NS", M.IST, 1e7, 1e7
+-    COST = None                     # computed in swing.py from the Indian delivery charges
+-    SIZE = [(50000, "Large cap (₹50k cr+)"), (15000, "Mid cap (₹15–50k cr)"), (1, "Small cap (< ₹15k cr)")]
+-    LIQ = ([0, 10, 30, 100, 1e9], ["Turnover < ₹10 cr/day", "₹10–30 cr/day", "₹30–100 cr/day", "₹100 cr+/day"])
+-    BENCH_NAME, RS_TITLE, RS_WEAK = "Nifty 50", "Strength vs Nifty (3 months)", "Weaker than Nifty"
+-    CAND = None                     # defined in swing_live.py
+-
+-    def universe():
+-        return None
+-
+-    def now():
+-        return M.now_ist()
+-    AFTER_CLOSE = 16
++def now():
++    return M.now_ist()
++AFTER_CLOSE = 16
+diff --git a/lt/events.py b/lt/events.py
+index c607661..9bb72ec 100644
+--- a/lt/events.py
++++ b/lt/events.py
+@@ -1,21 +1,11 @@
+ """Earnings, dividends, ownership and insider activity for the long-term view.
+ 
+-US insider trades are read from the company's own Form 4 filings on SEC EDGAR (official). Only open-market buys (code P) and
+-sales (code S) are counted as the insiders' own decisions: grants, option exercises and tax withholding are listed apart, because
+-they are pay, not a view. Holder percentages and earnings history come from Yahoo; India's promoter and public holding by
++Holder percentages and earnings history come from Yahoo; India's promoter and public holding by
+ quarter comes from NSE's shareholding filings."""
+-import envfile
+-import re
+-import time
+-import urllib.request
+-import xml.etree.ElementTree as ET
+ from datetime import date, datetime, timedelta
+ 
+-from us import market as M
+-from us import research as R
+-from us import yahoo as Y
+-
+-CODES = {"P": "open-market buy", "S": "open-market sale", "A": "grant or award", "M": "option exercise", "F": "tax withholding", "G": "gift", "D": "returned to company", "C": "conversion"}
++from sm import market as M
++from . import yahoo as Y
+ 
+ 
+ def _raw(d, k):
+@@ -52,53 +42,6 @@ def events(mk, sym, y):
+     return out
+ 
+ 
+-def _form4(cik, acc, doc):
+-    """The non-derivative transactions of one Form 4, parsed from the filing's own XML."""
+-    xml = urllib.request.urlopen(urllib.request.Request(f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{doc.split('/')[-1]}", headers=envfile.sec_headers()), timeout=30).read()
+-    root = ET.fromstring(xml)
+-    g = lambda node, path: (node.findtext(path) or "").strip()
+-    owner = g(root, "reportingOwner/reportingOwnerId/rptOwnerName")
+-    rel = root.find("reportingOwner/reportingOwnerRelationship")
+-    title = g(rel, "officerTitle") if rel is not None else ""
+-    if rel is not None and not title:
+-        title = "Director" if g(rel, "isDirector") in ("1", "true") else "10% owner" if g(rel, "isTenPercentOwner") in ("1", "true") else ""
+-    out = []
+-    for t in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+-        try:
+-            sh = float(g(t, "transactionAmounts/transactionShares/value") or 0)
+-            px = float(g(t, "transactionAmounts/transactionPricePerShare/value") or 0)
+-        except ValueError:
+-            continue
+-        out.append({"date": g(t, "transactionDate/value")[:10], "code": g(t, "transactionCoding/transactionCode"), "shares": sh, "price": px,
+-                    "side": g(t, "transactionAmounts/transactionAcquiredDisposedCode/value"), "owner": owner, "title": title})
+-    return out
+-
+-
+-def insiders_us(sym, days=180, limit=40):
+-    """Insider trades from SEC Form 4 filings over the last `days`: counts and dollars of open-market buys and sales, and the list."""
+-    cik = R.cik_of(sym)
+-    if not cik:
+-        return None
+-    sub = R._sec(f"https://data.sec.gov/submissions/CIK{int(cik):010d}.json")
+-    rec = sub["filings"]["recent"]
+-    cut = (date.today() - timedelta(days=days)).isoformat()
+-    forms = [(rec["filingDate"][i], rec["accessionNumber"][i], rec["primaryDocument"][i]) for i in range(len(rec["form"])) if rec["form"][i] == "4" and rec["filingDate"][i] >= cut][:limit]
+-    trades = []
+-    for fd, acc, doc in forms:
+-        try:
+-            trades += [{**t, "filed": fd} for t in _form4(cik, acc, doc)]
+-        except Exception:
+-            pass
+-        time.sleep(0.12)
+-    mk_ = [t for t in trades if t["code"] in ("P", "S") and t["shares"] > 0]
+-    buys, sells = [t for t in mk_ if t["code"] == "P"], [t for t in mk_ if t["code"] == "S"]
+-    val = lambda xs: round(sum(t["shares"] * t["price"] for t in xs) / 1e6, 2)
+-    return {"days": days, "filings": len(forms), "buys": {"n": len(buys), "people": len({t["owner"] for t in buys}), "shares": round(sum(t["shares"] for t in buys)), "value_m": val(buys)},
+-            "sells": {"n": len(sells), "people": len({t["owner"] for t in sells}), "shares": round(sum(t["shares"] for t in sells)), "value_m": val(sells)},
+-            "recent": [{**t, "what": CODES.get(t["code"], t["code"])} for t in sorted(mk_, key=lambda t: t["date"], reverse=True)[:14]],
+-            "other": len([t for t in trades if t["code"] not in ("P", "S")]), "source": "SEC EDGAR Form 4 filings"}
+-
+-
+ def holders_yahoo(y):
+     try:
+         r = Y.summary(y, "majorHoldersBreakdown,institutionOwnership")
+@@ -126,14 +69,8 @@ def shareholding_nse(sym):
+ 
+ def ownership(mk, sym, y):
+     out = {"holders": holders_yahoo(y)}
+-    if mk == "US":
+-        try:
+-            out["insider_trades"] = insiders_us(sym)
+-        except Exception as e:
+-            out["insider_trades_error"] = f"SEC filings unavailable ({type(e).__name__})"
+-    else:
+-        try:
+-            out["shareholding"] = {"rows": shareholding_nse(sym), "source": "NSE shareholding pattern filings"}
+-        except Exception as e:
+-            out["shareholding_error"] = f"NSE shareholding unavailable ({type(e).__name__})"
++    try:
++        out["shareholding"] = {"rows": shareholding_nse(sym), "source": "NSE shareholding pattern filings"}
++    except Exception as e:
++        out["shareholding_error"] = f"NSE shareholding unavailable ({type(e).__name__})"
+     return out
+diff --git a/lt/screen.py b/lt/screen.py
+index efd6b7d..88c2f5b 100644
+--- a/lt/screen.py
++++ b/lt/screen.py
+@@ -1,8 +1,7 @@
+-"""The long-term screener: every stock of the S&P 1500 (US) and the Nifty 500 (India), ranked on quality, growth, value,
++"""The long-term screener: every stock of the Nifty 500, ranked on quality, growth, value,
+ trend and shareholder returns, from reported figures only.
+ 
+-US: SEC's bulk XBRL "frames" (one call returns one reported figure for every company), five calendar years, so a company
+-with a September year-end is matched to the nearest calendar year. India: Yahoo's company statements, about four fiscal years.
++Yahoo's company statements, about four fiscal years.
+ Each score is a percentile rank inside the universe (100 = best), averaged over the factors that exist; a missing factor is
+ skipped, never filled. The rank is a way to shortlist, not a forecast: the universe is today's index members (survivors), and
+ the figures are as reported."""
+@@ -15,88 +14,16 @@ from datetime import date
+ import numpy as np
+ import pandas as pd
+ 
+-from us import market as M
+-from us import research as R
+-from . import sec as SEC
++from sm import market as M
+ from . import stock as ST
+ from . import yf as YF
+ 
+ DIR = M.DATA
+-BUILD = {"US": {"state": "idle", "msg": ""}, "IN": {"state": "idle", "msg": ""}}
+-TABLE = {"US": None, "IN": None}
++BUILD = {"IN": {"state": "idle", "msg": ""}}
++TABLE = {"IN": None}
+ W = {"quality": 30, "growth": 25, "value": 25, "trend": 10, "holders": 10}
+ 
+ 
+-def _frame(tag, unit, period, taxonomy="us-gaap"):
+-    d = R._sec(f"https://data.sec.gov/api/xbrl/frames/{taxonomy}/{tag}/{unit}/{period}.json", 60)
+-    return {x["cik"]: x["val"] for x in d["data"]}
+-
+-
+-def _merged(tags, unit, period):
+-    """One reported figure per company for the period; the first tag a company uses wins."""
+-    out = {}
+-    for t in tags:
+-        try:
+-            for cik, v in _frame(t, unit, period).items():
+-                out.setdefault(cik, v)
+-        except Exception:
+-            pass
+-        time.sleep(0.11)
+-    return out
+-
+-
+-def us_figures(log=print):
+-    """{cik: [annual rows oldest first]} from the SEC's bulk frames, five calendar years, in $ million."""
+-    y1 = date.today().year - 1
+-    years = list(range(y1 - 4, y1 + 1))
+-    # the newest year is complete only once most companies have filed: use it if thousands reported, else step back a year
+-    probe = _merged(["NetIncomeLoss"], "USD", f"CY{years[-1]}")
+-    if len(probe) < 3000:
+-        years = [y - 1 for y in years]
+-    table = {}
+-    flows = {"revenue": SEC.REV[:5], "gross": ["GrossProfit"], "opinc": ["OperatingIncomeLoss"], "net": SEC.TAGS["net"][0][:2], "ocf": SEC.TAGS["ocf"][0], "capex": SEC.TAGS["capex"][0],
+-             "div": SEC.TAGS["div"][0]}
+-    for i, y in enumerate(years):
+-        log(f"screener US: SEC figures for {y}")
+-        rows = {}
+-        for name, tags in flows.items():
+-            for cik, v in _merged(tags, "USD", f"CY{y}").items():
+-                rows.setdefault(cik, {})[name] = v / 1e6
+-        for cik, v in _merged(SEC.TAGS["eps"][0], "USD-per-shares", f"CY{y}").items():
+-            rows.setdefault(cik, {})["eps"] = v
+-        for cik, v in _merged(SEC.TAGS["shares"][0], "shares", f"CY{y}").items():
+-            rows.setdefault(cik, {})["shares"] = v / 1e6
+-        for name, (tags, unit) in SEC.INST.items():
+-            for cik, v in _merged(tags, unit, f"CY{y}Q4I").items():
+-                rows.setdefault(cik, {})[name] = v / 1e6
+-        for cik, r in rows.items():
+-            r["fy"] = str(y)
+-            r["end"] = f"{y}-12-31"
+-            r["fcf"] = r["ocf"] - r["capex"] if "ocf" in r and "capex" in r else None
+-            table.setdefault(cik, []).append(r)
+-    return table, years
+-
+-
+-def cik_map():
+-    p = DIR / "sec_tickers.json"
+-    try:
+-        d = json.loads(p.read_text())
+-        if time.time() - d["t"] > 30 * 86400:
+-            raise ValueError
+-    except Exception:
+-        raw = R._sec("https://www.sec.gov/files/company_tickers.json")
+-        d = {"t": time.time(), "m": {v["ticker"].upper(): v["cik_str"] for v in raw.values()}}
+-        p.write_text(json.dumps(d))
+-    return d["m"]
+-
+-
+-def _market_us(sym, quotes, hist):
+-    q = quotes.get(sym) or {}
+-    h = hist.get(sym)
+-    m = {"price": q.get("regularMarketPrice"), "mcap": (q.get("marketCap") or 0) / 1e6 or None, "div_yield": (q.get("trailingAnnualDividendYield") or 0) * 100 or None}
+-    return m, h
+-
+-
+ def _ret12(h):
+     """12-month price move skipping the latest month (the standard momentum measure), from about one year of daily bars."""
+     if h is None or len(h) < 235:
+@@ -253,35 +180,9 @@ def score(rows):
+     return rows
+ 
+ 
+-def build_us(log=print):
+-    from us import sector as SC
+-    from us import universe as U
+-    BUILD["US"].update(state="building", msg="reading the SEC's reported figures")
+-    table, years = us_figures(log)
+-    cm = cik_map()
+-    quotes, hist = SC.S["quotes"], U.U["hist"]
+-    b12 = _ret12(hist.get("IDX:^GSPC"))
+-    rows = []
+-    for sym, v in U.U["list"].items():
+-        cik = v.get("cik") or cm.get(sym.replace("-", ".").upper()) or cm.get(sym.upper())
+-        ann = sorted(table.get(int(cik), []) if cik else [], key=lambda r: r["fy"])
+-        if not ann:
+-            continue
+-        financial = v["sector"] == "Financials"
+-        mk, h = _market_us(sym, quotes, hist)
+-        rows.append(_row(sym, v["name"], v["sector"], ann, mk, h, financial, "$M", b12))
+-    rows = score(rows)
+-    out = {"built": int(time.time()), "mkt": "US", "unit": "$ million", "years": years, "n": len(rows),
+-           "universe": "S&P 1500 (today's members)", "source": "SEC XBRL filings (bulk frames, calendar-year aligned), Yahoo prices"}
+-    TABLE["US"] = {**out, "rows": rows}
+-    (DIR / "lt_screen_US.json").write_text(json.dumps(TABLE["US"], default=float))
+-    BUILD["US"].update(state="ready", msg="")
+-    log(f"screener US: {len(rows)} companies ranked")
+-
+-
+ def build_in(log=print):
+     from sx import universe as IU
+-    from us import yahoo as Y
++    from . import yahoo as Y
+     BUILD["IN"].update(state="building", msg="reading company statements")
+     syms = sorted(IU.U["list"]) or sorted(IU.nifty500())
+     try:
+@@ -349,7 +250,7 @@ def ensure(mk, log=print):
+     if t and time.time() - t["built"] < 7 * 86400:
+         return
+     try:
+-        (build_us if mk == "US" else build_in)(log)
++        build_in(log)
+     except Exception as e:
+         BUILD[mk].update(state="error", msg=f"{type(e).__name__}: {e}")
+         log(f"screener {mk}: {type(e).__name__}: {e}")
+diff --git a/lt/stock.py b/lt/stock.py
+index 9f5ff38..9e882c4 100644
+--- a/lt/stock.py
++++ b/lt/stock.py
+@@ -1,5 +1,5 @@
+ """The long-term view of one stock: ten years of fundamentals, ratios, valuation against its own history, a weekly price
+-history, dividends, earnings, ownership and insiders. US figures come from SEC filings, India's from Yahoo's statements
++history, dividends, earnings and ownership. The figures come from Yahoo's statements
+ (about four years) and NSE; every block names its source and a missing number stays missing. Cached 12 hours per stock."""
+ import json
+ import time
+@@ -7,9 +7,8 @@ import time
+ import numpy as np
+ import pandas as pd
+ 
+-from us import market as M
++from sm import market as M
+ from . import events as EV
+-from . import sec as SEC
+ from . import yf as YF
+ 
+ DIR = M.DATA / "lt"
+@@ -60,28 +59,6 @@ def _stats(series, now):
+             "p25": round(float(s.quantile(.25)), 1), "p75": round(float(s.quantile(.75)), 1), "pctile": round(float((s < now).mean() * 100)), "n": int(len(s))}
+ 
+ 
+-def valuation_us(df, splits, pit):
+-    """P/E and P/S every week for ten years, using only what was filed by that day (first-filed values) and the price as
+-    quoted on that day (Yahoo's split adjustment undone, because the filings it is divided by are not adjusted)."""
+-    if not pit:
+-        return None
+-    px = YF.unadjusted(df, splits)
+-    q = sorted(pit, key=lambda x: x["end"])
+-    dates, pe, ps = [], [], []
+-    for d, price in px.items():
+-        day = d.strftime("%Y-%m-%d")
+-        known = [x for x in q if x["filed"] <= day]
+-        last4 = known[-4:]
+-        ok = len(last4) == 4 and (pd.Timestamp(day) - pd.Timestamp(last4[0]["end"])).days < 420
+-        eps = sum(x["eps"] for x in last4) if ok and all(x["eps"] is not None for x in last4) else None
+-        rev = sum(x["revenue"] for x in last4) if ok and all(x["revenue"] is not None for x in last4) else None
+-        sh = next((x["shares"] for x in reversed(known) if x["shares"]), None)
+-        dates.append(day)
+-        pe.append(round(float(price / eps), 2) if eps and eps > 0 else None)
+-        ps.append(round(float(price * sh / rev), 2) if rev and rev > 0 and sh else None)
+-    return {"dates": dates, "pe": pe, "ps": ps}
+-
+-
+ def valuation_annual(df, annual, lag_days=75):
+     """India: P/E from each fiscal year's reported EPS, from 75 days after the year ends (when results are public)."""
+     rows = [(pd.Timestamp(a["end"]) + pd.Timedelta(days=lag_days), a["eps"], a.get("revenue"), a.get("shares")) for a in annual if a.get("eps")]
+@@ -100,74 +77,37 @@ def valuation_annual(df, annual, lag_days=75):
+     return {"dates": dates, "pe": pe, "ps": ps}
+ 
+ 
+-def adjust_splits(rows, splits):
+-    """Filings state share counts and per-share figures as they were when filed; a later stock split makes them look like a jump.
+-    Restate each one to today's shares: only splits after the day the figure was filed apply (a later filing is already adjusted)."""
+-    for r in rows:
+-        for key, inv in (("shares", False), ("eps", True)):
+-            f, v = r.pop(key + "_f", None), r.get(key)
+-            if v is None or not f:
+-                continue
+-            fac = 1.0
+-            for d, ratio in splits:
+-                if d.strftime("%Y-%m-%d") > f:
+-                    fac *= ratio
+-            r[key] = v / fac if inv else v * fac
+-
+-
+ def build(mk, sym):
+-    y = sym if mk == "US" else sym + ".NS"
+-    y = y.replace(".", "-") if mk == "US" and "." in y else y
++    y = sym + ".NS"
+     out = {"sym": sym, "mkt": mk, "built": int(time.time()), "notes": []}
+     financial = False
+-    try:
+-        from us import universe as U
+-        financial = ((U.U["list"].get(sym) or {}).get("sector") == "Financials") if mk == "US" else False
+-    except Exception:
+-        pass
+     df = splits = divs = meta = None
+     try:
+         df, splits, divs, meta = YF.weekly(y)
+     except Exception as e:
+         out["notes"].append(f"Price history unavailable ({type(e).__name__}).")
+-    out["currency"] = (meta or {}).get("currency") or ("USD" if mk == "US" else "INR")
+-    if mk == "US":
+-        f = None
+-        try:
+-            f = SEC.fundamentals(sym)
+-        except Exception as e:
+-            out["notes"].append(f"SEC filings unavailable ({type(e).__name__}).")
+-        if f:
+-            if splits:
+-                adjust_splits(f["annual"], splits)
+-                adjust_splits(f["quarterly"], splits)
+-            out.update(source="SEC filings (EDGAR), in $ million; per-share figures restated for splits", unit="$ million", annual=f["annual"], quarterly=f["quarterly"])
+-            if df is not None:
+-                out["valuation"] = valuation_us(df, splits, f["pit"])
+-        else:
+-            out.update(source="no SEC filings found for this ticker", unit="$ million", annual=[], quarterly=[])
+-    else:
+-        st = None
+-        try:
+-            st = YF.statements(y)
+-        except Exception as e:
+-            out["notes"].append(f"Yahoo statements unavailable ({type(e).__name__}).")
+-        ann, qs = (st or {}).get("annual", []), (st or {}).get("quarterly", [])
+-        for rows in (ann, qs):
+-            for r in rows:
+-                for k in YF.MONEY:
+-                    if r.get(k) is not None:
+-                        r[k] = r[k] / CRORE
+-                if r.get("capex") is not None:
+-                    r["capex"] = abs(r["capex"])
+-                if r.get("div") is not None:
+-                    r["div"] = abs(r["div"])
+-                if r.get("shares") is not None:
+-                    r["shares"] = r["shares"] / 1e6
+-        out.update(source="Yahoo company statements (about 4 fiscal years), in ₹ crore", unit="₹ crore", annual=ann, quarterly=qs)
+-        if df is not None and ann:
+-            out["valuation"] = valuation_annual(df, ann)
+-            out["notes"].append("India valuation history uses each year's reported EPS from Yahoo and can look off around splits and bonus issues.")
++    out["currency"] = (meta or {}).get("currency") or "INR"
++    st = None
++    try:
++        st = YF.statements(y)
++    except Exception as e:
++        out["notes"].append(f"Yahoo statements unavailable ({type(e).__name__}).")
++    ann, qs = (st or {}).get("annual", []), (st or {}).get("quarterly", [])
++    for rows in (ann, qs):
++        for r in rows:
++            for k in YF.MONEY:
++                if r.get(k) is not None:
++                    r[k] = r[k] / CRORE
++            if r.get("capex") is not None:
++                r["capex"] = abs(r["capex"])
++            if r.get("div") is not None:
++                r["div"] = abs(r["div"])
++            if r.get("shares") is not None:
++                r["shares"] = r["shares"] / 1e6
++    out.update(source="Yahoo company statements (about 4 fiscal years), in ₹ crore", unit="₹ crore", annual=ann, quarterly=qs)
++    if df is not None and ann:
++        out["valuation"] = valuation_annual(df, ann)
++        out["notes"].append("India valuation history uses each year's reported EPS from Yahoo and can look off around splits and bonus issues.")
+     out["ratios"] = ratios(out.get("annual") or [], financial)
+     out["financial"] = financial
+     v = out.get("valuation")
+diff --git a/lt/watch.py b/lt/watch.py
+index 4307568..85a9885 100644
+--- a/lt/watch.py
++++ b/lt/watch.py
+@@ -8,19 +8,19 @@ import time
+ from datetime import date, datetime
+ 
+ from sm import feed as IN
+-from us import market as M
++from sm import market as M
+ 
+ FILE = M.DATA / "watchlist.json"
+ LOCK = threading.Lock()
+ FIRED = {}
+-SNAP = {"US": {"t": 0, "v": {}}, "IN": {"t": 0, "v": {}}}
++SNAP = {"IN": {"t": 0, "v": {}}}
+ 
+ 
+ def _load():
+     try:
+         return json.loads(FILE.read_text())
+     except Exception:
+-        return {"US": {}, "IN": {}}
++        return {"IN": {}}
+ 
+ 
+ def _save(d):
+@@ -28,8 +28,7 @@ def _save(d):
+ 
+ 
+ def norm(mk, sym):
+-    sym = sym.strip().upper()
+-    return sym.replace(".", "-") if mk == "US" else sym
++    return sym.strip().upper()
+ 
+ 
+ def add(mk, sym, note="", target=None, price=None):
+@@ -96,9 +95,6 @@ def quotes(mk, syms):
+ 
+ def _name(mk, sym):
+     try:
+-        if mk == "US":
+-            from us import universe as U
+-            return (U.U["list"].get(sym) or U.U["all"].get(sym) or {}).get("name") or sym
+         from sx import universe as IU
+         return (IU.U["list"].get(sym) or {}).get("name") or (IU.U["cls"].get(sym) or {}).get("name") or sym
+     except Exception:
+@@ -172,7 +168,7 @@ def _check(mk, emit):
+ def run(log=print):
+     import alerts
+     while True:
+-        for mk in ("US", "IN"):
++        for mk in ("IN",):
+             try:
+                 _check(mk, alerts._emit)
+             except Exception as e:
+diff --git a/lt/yahoo.py b/lt/yahoo.py
+new file mode 100644
+index 0000000..712a42d
+--- /dev/null
++++ b/lt/yahoo.py
+@@ -0,0 +1,58 @@
++"""Yahoo Finance with its cookie and crumb, which the batch quote and company-summary endpoints ask for.
++One shared session; the crumb is refreshed when Yahoo says it expired."""
++import http.cookiejar
++import json
++import threading
++import time
++import urllib.parse
++import urllib.request
++
++_LOCK = threading.Lock()
++_S = {"op": None, "crumb": None, "t": 0}
++
++
++def _open():
++    cj = http.cookiejar.CookieJar()
++    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
++    op.addheaders = [("User-Agent", "Mozilla/5.0")]
++    try:
++        op.open("https://fc.yahoo.com", timeout=15)       # answers 404 but sets the cookie
++    except Exception:
++        pass
++    crumb = op.open("https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=15).read().decode()
++    if not crumb or "<" in crumb:
++        raise RuntimeError("Yahoo gave no crumb")
++    _S.update(op=op, crumb=crumb, t=time.time())
++
++
++def get_json(url, timeout=20, retry=True):
++    with _LOCK:
++        if not _S["op"] or time.time() - _S["t"] > 6 * 3600:
++            _open()
++        op, crumb = _S["op"], _S["crumb"]
++    sep = "&" if "?" in url else "?"
++    try:
++        return json.loads(op.open(f"{url}{sep}crumb={urllib.parse.quote(crumb)}", timeout=timeout).read())
++    except urllib.error.HTTPError as e:
++        if e.code in (401, 403) and retry:
++            with _LOCK:
++                _S["op"] = None
++            return get_json(url, timeout, retry=False)
++        raise
++
++
++def quotes(symbols):
++    """Batch quote: price, change, volume, market cap, P/E, 52-week range, 50/200-day averages. Up to ~150 per call."""
++    out = {}
++    for i in range(0, len(symbols), 150):
++        chunk = symbols[i:i + 150]
++        d = get_json("https://query1.finance.yahoo.com/v7/finance/quote?symbols=" + urllib.parse.quote(",".join(chunk)))
++        for r in d["quoteResponse"]["result"]:
++            out[r["symbol"]] = r
++        time.sleep(0.15)
++    return out
++
++
++def summary(sym, modules):
++    d = get_json(f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{urllib.parse.quote(sym)}?modules={modules}", 25)
++    return (d["quoteSummary"]["result"] or [{}])[0]
+diff --git a/lt/yf.py b/lt/yf.py
+index d1a0bc3..244f32d 100644
+--- a/lt/yf.py
++++ b/lt/yf.py
+@@ -6,7 +6,7 @@ import urllib.parse
+ 
+ import pandas as pd
+ 
+-from us import market as M
++from sm import market as M
+ 
+ ANNUAL = {"TotalRevenue": "revenue", "GrossProfit": "gross", "OperatingIncome": "opinc", "NetIncome": "net", "OperatingCashFlow": "ocf",
+           "CapitalExpenditure": "capex", "FreeCashFlow": "fcf", "StockholdersEquity": "equity", "TotalDebt": "debt",
+diff --git a/scan.py b/scan.py
+index c6c7bb0..5b93613 100644
+--- a/scan.py
++++ b/scan.py
+@@ -1,7 +1,6 @@
+ """Market-wide scan: every listed stock and ETF, not just the indexes.
+ 
+-India: all NSE-listed equities (EQUITY_L.csv, about 2,600) and ETFs (about 360). US: every Nasdaq / NYSE /
+-NYSE American / Arca / Cboe listing from Nasdaq's directory (about 5,600 stocks and 5,700 ETFs).
++India: all NSE-listed equities (EQUITY_L.csv, about 2,600) and ETFs (about 360).
+ Prices come from Yahoo's batch feed, 20 symbols a call, four polite workers; one full sweep takes a few
+ minutes and repeats while the market is open. The page shows breadth (how many rose and fell), the biggest
+ movers, and lets any symbol open its chart."""
+@@ -14,13 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
+ 
+ from sm import feed as IN
+ from sm import market as SM
+-from us import feed as UF
+-from us import market as USM
+-from us import universe as UU
+ 
+-STATE = {"IN": {"rows": {}, "time": None, "sweeping": False, "total": 0}, "US": {"rows": {}, "time": None, "sweeping": False, "total": 0}}
+-LISTS = {"IN": {}, "US": {}}
+-MIN_PRICE = {"IN": 10, "US": 1}
++STATE = {"IN": {"rows": {}, "time": None, "sweeping": False, "total": 0}}
++LISTS = {"IN": {}}
++MIN_PRICE = {"IN": 10}
+ LOCK = threading.Lock()
+ 
+ 
+@@ -41,15 +37,9 @@ def india_list():
+     return out
+ 
+ 
+-def us_list():
+-    UU.load_lists()
+-    return {s: {"name": v["name"], "etf": bool(v.get("etf")) or " ETN" in v["name"] or "ETNs" in v["name"] or " due 20" in v["name"], "ex": v.get("ex", ""), "y": s}
+-            for s, v in UU.U["all"].items() if "acquisition corp" not in v["name"].lower()}
+-
+-
+ def lists(mk):
+     if not LISTS[mk]:
+-        LISTS[mk] = india_list() if mk == "IN" else us_list()
++        LISTS[mk] = india_list()
+         STATE[mk]["total"] = len(LISTS[mk])
+     return LISTS[mk]
+ 
+@@ -99,14 +89,14 @@ def sweep(mk, log=print):
+ 
+ 
+ def run(log=print):
+-    last = {"IN": 0, "US": 0}
+-    for _ in range(60):                                # the live tapes come first: the scan starts once either has prices (at most 5 minutes)
+-        if IN.STATE["stocks"] or UF.STATE["stocks"]:
++    last = {"IN": 0}
++    for _ in range(60):                                # the live tape comes first: the scan starts once it has prices (at most 5 minutes)
++        if IN.STATE["stocks"]:
+             break
+         time.sleep(5)
+     time.sleep(30)
+     while True:
+-        for mk, is_open in (("US", USM.is_open()), ("IN", SM.is_open())):
++        for mk, is_open in (("IN", SM.is_open()),):
+             every = 300 if is_open else 3600
+             if time.time() - last[mk] >= every:
+                 last[mk] = time.time()
+diff --git a/sm/feed.py b/sm/feed.py
+index 5b09652..a2f7a0a 100644
+--- a/sm/feed.py
++++ b/sm/feed.py
+@@ -64,7 +64,7 @@ def fno_list():
+     rows = M.get_json(f"https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol={q}")["data"]["data"]
+     return {r["symbol"]: {"name": (r.get("companyName") or r["symbol"]).title(), "open": r.get("open"), "high": r.get("dayHigh"),
+                           "low": r.get("dayLow"), "prev": r.get("previousClose"), "ltp": r.get("lastPrice"),
+-                          "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1), "ffmc": r.get("ffmc") or 0}
++                          "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1), "vol": r.get("totalTradedVolume") or 0, "ffmc": r.get("ffmc") or 0}
+             for r in rows if r.get("series") == "EQ"}
+ 
+ 
+@@ -107,6 +107,16 @@ def daily_bars(y, rng="3mo"):
+                         index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["close"])
+ 
+ 
++def avg_volume(past):
++    """Average daily volume of the completed days before today: the last 20 days when all 20 have a volume, else the average of
++    whatever the last 30 days hold (same rule as the Swing Tracker's RVOL)."""
++    v20 = [float(x) for x in past["volume"].iloc[-20:] if x == x and x]
++    if len(v20) == 20:
++        return sum(v20) / 20
++    v30 = [float(x) for x in past["volume"].iloc[-30:] if x == x and x]
++    return sum(v30) / len(v30) if v30 else None
++
++
+ def load_daily(symbols, log=print):
+     out, today = {}, M.now_ist().date()
+     for i, s in enumerate(symbols):
+@@ -116,7 +126,7 @@ def load_daily(symbols, log=print):
+             if len(past) >= 15:
+                 rng = (past["high"] - past["low"]) / past["close"] * 100
+                 out[s] = {"pdh": float(past["high"].iloc[-1]), "pdl": float(past["low"].iloc[-1]),
+-                          "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean())}
++                          "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean()), "avgvol": avg_volume(past)}
+         except Exception:
+             pass
+         if i % 50 == 0:
+@@ -178,7 +188,8 @@ def cycle(stocks_too, structure):
+             ind = STATE["industry"].get(s, "")
+             row = {"sym": s, "name": nse["name"], "sector": sector_of(s, ind), "ltp": round(ltp, 2), "pct": round((ltp / prev - 1) * 100, 2),
+                    "from_open": round(fo, 2), "disp": round(fo / ((dly or {}).get("range") or 2.0), 2), "path": path(cl, opn),
+-                   "value_cr": nse.get("value_cr"), "ffmc": nse.get("ffmc", 0)}
++                   "value_cr": nse.get("value_cr"), "ffmc": nse.get("ffmc", 0),
++                   "rvol": round(nse["vol"] / dly["avgvol"] * 100) if dly and dly.get("avgvol") and nse.get("vol") else None}
+             b = bars5(cl, opn)
+             if b is not None:
+                 row["bars"] = [[round(float(x), 2) for x in r] for r in b[["open", "high", "low", "close"]].values]
+diff --git a/tools/screenshots.py b/tools/screenshots.py
+index 438cf8b..be6123a 100644
+--- a/tools/screenshots.py
++++ b/tools/screenshots.py
+@@ -13,7 +13,7 @@ except ImportError:
+ 
+ ap = argparse.ArgumentParser()
+ ap.add_argument("--base", default="http://localhost:8810")
+-ap.add_argument("--market", default="US", choices=["US", "IN"])
++ap.add_argument("--market", default="IN", choices=["IN"])
+ ap.add_argument("--deep", default="", help="a symbol you already ran deep research on, to capture the report")
+ ap.add_argument("--out", default="docs/img")
+ ap.add_argument("--exe", default="", help="path to a Chrome/Chromium binary if Playwright's own is not installed")
+diff --git a/web/index.html b/web/index.html
+index c96a47c..5321b19 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -58,7 +58,7 @@ html,body{margin:0;background:#edf0f3}
+ <body>
+ <!-- Each part keeps its own styles and code inside its own shadow root, so the two never clash
+      and more parts can be added below the same way. -->
+-<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><button data-m="US">US</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
++<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
+ <div id="dm"><div class="box"><div class="hd"><b>Before you rely on anything here</b><button id="dx">Close</button></div><div class="bd">
+ <div class="tl">Personal use only. Not financial advice. You are responsible for any trades you place.</div>
+ <h5>Personal use only</h5>
+@@ -68,15 +68,12 @@ html,body{margin:0;background:#edf0f3}
+ <h5>You are responsible for your trades</h5>
+ <p>Any order you place is your decision and your risk. You can lose money, including all of it. Check prices and facts with your broker and with primary sources before you act.</p>
+ <h5>Timing and accuracy</h5>
+-<ul><li>Live prices refresh every 3 to 15 seconds. US prices typically trail the exchange by about 10 to 20 seconds and Indian stocks by a few seconds. Some indices, such as the Sensex, are 15 minutes late. Do not use any of it to time an entry to the second.</li>
++<ul><li>Live prices refresh every 3 to 15 seconds. Indian stocks typically trail the exchange by a few seconds. Some indices, such as the Sensex, are 15 minutes late. Do not use any of it to time an entry to the second.</li>
+ <li>Fundamentals, filings, scores and screens are rebuilt daily or weekly. They can be incomplete, restated or out of date.</li>
+ <li>Backtests are simulated trades with assumed costs on past data. They do not predict the future.</li></ul>
+ <h5>Where the data comes from</h5>
+-<ul><li>Yahoo Finance: prices, charts, daily history</li><li>SEC EDGAR: US company filings and insider forms</li><li>NSE India: flows, options, bulk deals, holidays</li><li>Nasdaq: index membership lists</li><li>Google News: headlines</li></ul>
++<ul><li>Yahoo Finance: prices, charts, daily history</li><li>NSE India: flows, options, bulk deals, holidays</li><li>Google News: headlines</li></ul>
+ <p>The app paces its own requests. If a source blocks you or changes its rules, that part of the app stops working until it is updated.</p>
+-<h5>Your contact for SEC requests</h5>
+-<p id="secmsg">The SEC asks everyone who fetches its data by program to say who they are. Enter your own name and email. They stay in the <code>.env</code> file on your computer and are sent only to the SEC, in the request header it asks for.</p>
+-<form id="secform"><input id="secn" placeholder="Your name" autocomplete="name"><input id="sece" placeholder="you@example.com" autocomplete="email" type="email"><button>Save</button></form>
+ <h5>AI research (optional)</h5>
+ <p>Deep research uses your own API key from OpenAI or another provider. You pay that provider directly, a few cents to about fifteen cents per stock. Your key stays in <code>.env</code> and is sent only to that provider. The report is written by AI, can contain mistakes, and is not advice.</p>
+ <h5>No warranty</h5>
+@@ -115,24 +112,16 @@ async function mount(hostId, url) {
+   code.forEach(c => new Function("document", c)(scoped));
+ }
+ document.querySelectorAll("#mkt button").forEach(b => { b.classList.toggle("on", b.dataset.m === MK.id); b.onclick = () => b.dataset.m !== MK.id && setMarket(b.dataset.m); });
+-document.getElementById("mktnote").textContent = MK.id === "IN" ? "NSE · 09:15 to 15:30 IST" : "US exchanges · 09:30 to 16:00 ET · S&P 1500 map, S&P 500 + Nasdaq-100 tape";
++document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
+ 
+-// ---------- notice, SEC contact, warm-up status ----------
++// ---------- notice, warm-up status ----------
+ (() => {
+   const $ = id => document.getElementById(id), dm = $("dm");
+-  const open = (focusSec) => { dm.classList.add("open"); poll(); if (focusSec) { $("secmsg").scrollIntoView({block: "center"}); $("secn").focus(); } };
+-  $("disc").onclick = () => open(false);
++  const open = () => { dm.classList.add("open"); poll(); };
++  $("disc").onclick = () => open();
+   $("dx").onclick = () => dm.classList.remove("open");
+   dm.onclick = e => { if (e.target === dm) dm.classList.remove("open"); };
+   document.addEventListener("keydown", e => e.key === "Escape" && dm.classList.remove("open"));
+-  const fill = async () => { try { const s = await (await fetch("/api/settings")).json(); $("secn").value = s.sec_name || ""; $("sece").value = s.sec_email || ""; return s; } catch (e) { return {}; } };
+-  $("secform").onsubmit = async e => {
+-    e.preventDefault();
+-    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("secn").value, email: $("sece").value})});
+-    const d = await r.json(); const m = $("secmsg");
+-    if (r.ok) poll();
+-    m.innerHTML = r.ok ? '<span class="ok">Saved. US company data will load from now on.</span>' : `<span class="bad">${d.error || "Could not save."}</span>`;
+-  };
+   const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+   let last = null;
+   async function poll() {
+@@ -144,14 +133,12 @@ document.getElementById("mktnote").textContent = MK.id === "IN" ? "NSE · 09:15
+       const w = $("warm");
+       const nseBad = MK.id === "IN" && s.nse && s.nse.ok === false;
+       w.innerHTML = nseBad ? `<i></i>NSE is not answering (${String(s.nse.err || "blocked").slice(0, 24)})` : busy ? `<i></i>Warming up${s.progress ? ": " + String(s.progress).slice(0, 48) : ""}` : "";
+-      w.title = nseBad ? "NSE India's site is refusing this computer, so some India data is limited. The US side is not affected. The app retries by itself." : busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
+-      $("dstat").innerHTML = row("Live prices updated", age === null ? "waiting for the first prices" : age + " s ago") + row("Stocks with price history", s.history ?? "n/a") + row("Strategy lab", labTxt) +
+-        row("SEC contact", s.sec_ready ? '<span class="ok">set</span>' : '<span class="bad">not set</span>');
++      w.title = nseBad ? "NSE India's site is refusing this computer, so some India data is limited. The app retries by itself." : busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
++      $("dstat").innerHTML = row("Live prices updated", age === null ? "waiting for the first prices" : age + " s ago") + row("Stocks with price history", s.history ?? "n/a") + row("Strategy lab", labTxt);
+       return s;
+     } catch (e) { $("dstat").innerHTML = row("The app is not answering", ""); }
+   }
+   poll(); setInterval(poll, 10000);
+-  fill().then(async s => { const st = last || await poll(); if (MK.id === "US" && st && st.sec_ready === false) open(true); });
+ })();
+ // ---------- alerts: new structure breaks, sweeps and big moves on the tape ----------
+ (() => {
+diff --git a/web/market.js b/web/market.js
+index 9f30aae..618f13f 100644
+--- a/web/market.js
++++ b/web/market.js
+@@ -1,5 +1,4 @@
+-// Market profiles. India's values are exactly what the pages always used; the US profile swaps hours, currency,
+-// benchmark, index cards and wording. The pages read window.MK; the switcher in index.html picks the profile.
++// Market profile (India). The pages read window.MK.
+ (function () {
+   const IN = {
+     id: "IN", label: "India", tzName: "IST", rsTitle: "Strength vs Nifty (3 months)", cur: "₹", loc: "en-IN", tz: "Asia/Kolkata", open: 555, sess: 375, eod: "15:15",
+@@ -11,27 +10,8 @@
+     unit: "cr", unitName: "₹ crore", src: "NSE filings", filer: "NSE", tape: "F&O",
+     t: {}
+   };
+-  const US = {
+-    id: "US", label: "US", tzName: "ET", rsTitle: "Strength vs S&P 500 (3 months)", cur: "$", loc: "en-US", tz: "America/New_York", open: 570, sess: 390, eod: "15:45",
+-    bench: "S&P 500", benchS: "S&P 500", benchTitle: "S&P 500", exch: "the US exchanges",
+-    idx: [["SPX", "S&P 500"], ["NDX", "NASDAQ-100"], ["DJI", "DOW"]],
+-    idxSet: ["SPX", "NDX", "DJI"],
+-    ticks: [["09:30", 0], ["10:30", 60], ["11:30", 120], ["12:30", 180], ["13:30", 240], ["14:30", 300], ["15:30", 360]],
+-    mcap: v => v >= 1e12 ? "$" + (v / 1e12).toFixed(2) + "T" : "$" + (v / 1e9).toFixed(v >= 1e10 ? 0 : 1) + "B",
+-    unit: "M", unitName: "$ million", src: "SEC filings", filer: "the SEC", tape: "S&P 500 + Nasdaq-100",
+-    t: {
+-      smSub: "Every S&amp;P 500 and Nasdaq-100 stock and the S&amp;P 500, NASDAQ-100 and DOW: displacement, structure, zones and liquidity, live",
+-      smNote: "Lines: every S&amp;P 500 and Nasdaq-100 stock's move since the open (green above, red below), indices dashed. Waterfall: every stock now, strongest at the top; the 20 strongest and 20 weakest connect to their tiles. Hover a line, a bar, a bead or a tile to follow one stock; hover a sector to see its stocks. Click to open its chart. Displacement = move since the open ÷ a normal day's range. Prices from Yahoo, a few seconds behind (indices every 4 s, stocks every 12 s). A technical screen, not advice.",
+-      labSub: "Holds of 2–40 days in a cash account, tested on 5 years of S&amp;P 1500 stocks after every cost. Click any stock on this page: its chart opens on the daily view with every past trade, the setup right now and its risk:reward.",
+-      costWord: "trading", benchName: "S&amp;P 500", cashName: "In cash: S&amp;P 500 under its 200-DMA",
+-      secSub: "Which sectors are running, what is moving them, and the stocks inside (S&amp;P 1500)",
+-      secFoot: "A technical screen built from Yahoo and SEC data · prices a few seconds behind for what is on screen, about a minute for the rest · ETF sector moves, not official index values · not investment advice"
+-    }
+-  };
+-  const all = {IN, US};
+-  const pick = () => { try { return localStorage.getItem("mlab.market") || "IN"; } catch (e) { return "IN"; } };
+-  const url = new URLSearchParams(location.search).get("m");
+-  const id = (url && all[url.toUpperCase()]) ? url.toUpperCase() : pick();
++  const all = {IN};
++  const id = "IN";
+ 
+   // minutes ahead of UTC that the exchange's clock is at a given instant (handles daylight saving)
+   const offMin = (tz, ms) => {
+@@ -50,9 +30,6 @@
+   window.MARKETS = all;
+   window.MK = all[id];
+   window.setMarket = k => { try { localStorage.setItem("mlab.market", k); } catch (e) {} const u = new URL(location.href); u.searchParams.set("m", k); location.href = u.toString(); };
+-  // every API call carries the market, so the same pages talk to the right engine
+-  const f = window.fetch.bind(window);
+-  window.fetch = (u, o) => (typeof u === "string" && u.startsWith("/api/") && window.MK.id === "US") ? f(u + (u.includes("?") ? "&" : "?") + "mkt=US", o) : f(u, o);
+   // chart time axis: lightweight-charts labels in UTC by default, so ticks are formatted in the market's own time zone (the crosshair already is)
+   window.tickFmt = (t, type) => {
+     const d = new Date(t * 1000), o = {timeZone: window.MK.tz};
+diff --git a/web/smart.html b/web/smart.html
+index a900719..9d165f2 100644
+--- a/web/smart.html
++++ b/web/smart.html
+@@ -63,6 +63,13 @@ main{padding:4px 22px 24px}
+ .tile.big .det{position:absolute;left:0;right:0;bottom:0;background:#fff;font-size:9.5px;padding:3px 6px;line-height:1.45;z-index:2}
+ .tile.big .logo{display:inline-flex;width:22px;height:22px;border-radius:5px;border:1px solid var(--line);align-items:center;justify-content:center;font-size:9px;font-weight:700;margin-right:5px;vertical-align:middle;background:#fff}
+ .stars{font-size:8px;letter-spacing:1px}
++.tile .meta{display:contents;font-size:clamp(6.5px,.37vw,8px);line-height:1.25}
++.tile .meta i{position:absolute;font-style:normal;background:rgba(255,255,255,.85);border-radius:2px;padding:0 1.5px;white-space:nowrap;z-index:2}
++.tile .meta .rv{right:23px;top:17px;font-weight:700;color:#44506a}.tile .meta .rv.hot{color:#b45309}
++.tile .meta .sc{right:3px;bottom:1px;max-width:60%;overflow:hidden;text-overflow:ellipsis;font-weight:700;letter-spacing:.2px;color:#6b7385}
++.tile .meta .sc.lead{background:#ffd43b;color:#141a26;box-shadow:0 0 0 1px #d4a000}.tile .meta .sc.lag{background:var(--down);color:#fff}
++.tile.big .meta{position:absolute;right:3px;top:3px;display:flex;flex-direction:column;align-items:flex-end;gap:2px;font-size:clamp(7px,.6vw,10px);z-index:2}
++.tile.big .meta i{position:static;padding:0 3px}.tile.big .meta .sc{max-width:none}
+ .tile.dim,.chip.dim{opacity:.25}
+ .tile.hl{outline:2px solid var(--ink);z-index:3}
+ .brk{position:absolute;border:1.5px solid var(--ink);pointer-events:none}
+@@ -239,6 +246,13 @@ function geometry() {
+ 
+ // ---------- tiles ----------
+ const COLS = [[13, 20], [8, 12], [4, 7], [1, 3]];
++// RVOL = volume traded so far today / average daily volume of the last 20 completed days (100% = a full average day already traded)
++let LL = {};      // the leading and lagging sector names (the same two the diamonds on the chart mark)
++function leadLag() { const real = (D.sectors || []).filter(x => x.name !== "OTHERS" && x.n >= 3); return {lead: real[0] && real[0].name, lag: real.length > 1 ? real.at(-1).name : null}; }
++function metaHTML(s) {
++  const sc = s.sector === LL.lead ? "lead" : s.sector === LL.lag ? "lag" : "";
++  return `<div class="meta">${s.rvol != null ? `<i class="rv${s.rvol >= 150 ? " hot" : ""}" title="RVOL: volume traded so far today as a share of the average daily volume of the last 20 days (100% = a full average day)">RVOL ${s.rvol}%</i>` : ""}${s.sector ? `<i class="sc ${sc}">${esc(s.sector)}</i>` : ""}</div>`;
++}
+ function tileHTML(s, big) {
+   if (!s) return `<div class="tile" style="visibility:hidden"></div>`;
+   const r = s.read || {}, st = r.struct, side = s.side;
+@@ -247,9 +261,10 @@ function tileHTML(s, big) {
+   const det = big ? `<div class="det">ST ${st ? `<b class="${st.dir === "bull" ? "up" : "down"}">${st.type} ${st.dir === "bull" ? "↑" : "↓"}</b> ${st.time}` : "–"}${r.ob ? `<br>OB ${Math.abs(r.ob.dist_pct)}% ${r.ob.dist_pct < 0 ? "below" : "above"}` : ""}${r.fvg ? `<br>FVG ${Math.abs(r.fvg.dist_pct)}% ${r.fvg.dist_pct < 0 ? "below" : "above"}` : ""}<br>LIQ ${s.liq && s.liq.length ? `<span style="color:var(--gold)">${s.liq.join(" + ")} swept</span>` : "not swept"}</div>` : "";
+   return `<div class="tile ${side} ${big ? "big" : ""}" data-s="${s.sym}" data-k="t:${s.sym}" data-v="${s.ltp}">
+     <canvas></canvas><div class="lab">${big ? `<span class="logo" style="color:${side === "bull" ? "var(--up)" : "var(--down)"}">${esc(s.sym[0])}</span>` : ""}<b style="display:inline">${esc(s.sym)}</b><br><span class="${s.pct >= 0 ? "up" : "down"}">${pc(s.pct)}</span>${big ? `<br><span class="stars ${side === "bull" ? "up" : "down"}">${"●".repeat(stars)}<span style="opacity:.25">${"●".repeat(5 - stars)}</span></span>` : `<br>${tag}`}</div>
+-    <span class="rk ${side === "bull" ? "up" : "down"}">${String(s.rank).padStart(2, "0")}</span>${big || s.rank <= 7 ? `<span class="px" ${big ? 'style="bottom:46%"' : ""}>${s.ltp.toLocaleString(MK.loc, {minimumFractionDigits: 2})}</span>` : ""}${det}</div>`;
++    <span class="rk ${side === "bull" ? "up" : "down"}">${String(s.rank).padStart(2, "0")}</span>${big || s.rank <= 7 ? `<span class="px" ${big ? 'style="bottom:46%"' : ""}>${s.ltp.toLocaleString(MK.loc, {minimumFractionDigits: 2})}</span>` : ""}${metaHTML(s)}${det}</div>`;
+ }
+ function tiles() {
++  LL = leadLag();
+   const g = G, half = (g.Hs - 6) / 2;
+   $("tiles").style.width = g.tilesW + "px";
+   const widths = [1, 1.05, 1.25, 1.6], tot = widths.reduce((a, b) => a + b);

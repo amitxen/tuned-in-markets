@@ -1,5 +1,4 @@
-// Market profiles. India's values are exactly what the pages always used; the US profile swaps hours, currency,
-// benchmark, index cards and wording. The pages read window.MK; the switcher in index.html picks the profile.
+// Market profile (India). The pages read window.MK.
 (function () {
   const IN = {
     id: "IN", label: "India", tzName: "IST", rsTitle: "Strength vs Nifty (3 months)", cur: "₹", loc: "en-IN", tz: "Asia/Kolkata", open: 555, sess: 375, eod: "15:15",
@@ -11,27 +10,8 @@
     unit: "cr", unitName: "₹ crore", src: "NSE filings", filer: "NSE", tape: "F&O",
     t: {}
   };
-  const US = {
-    id: "US", label: "US", tzName: "ET", rsTitle: "Strength vs S&P 500 (3 months)", cur: "$", loc: "en-US", tz: "America/New_York", open: 570, sess: 390, eod: "15:45",
-    bench: "S&P 500", benchS: "S&P 500", benchTitle: "S&P 500", exch: "the US exchanges",
-    idx: [["SPX", "S&P 500"], ["NDX", "NASDAQ-100"], ["DJI", "DOW"]],
-    idxSet: ["SPX", "NDX", "DJI"],
-    ticks: [["09:30", 0], ["10:30", 60], ["11:30", 120], ["12:30", 180], ["13:30", 240], ["14:30", 300], ["15:30", 360]],
-    mcap: v => v >= 1e12 ? "$" + (v / 1e12).toFixed(2) + "T" : "$" + (v / 1e9).toFixed(v >= 1e10 ? 0 : 1) + "B",
-    unit: "M", unitName: "$ million", src: "SEC filings", filer: "the SEC", tape: "S&P 500 + Nasdaq-100",
-    t: {
-      smSub: "Every S&amp;P 500 and Nasdaq-100 stock and the S&amp;P 500, NASDAQ-100 and DOW: displacement, structure, zones and liquidity, live",
-      smNote: "Lines: every S&amp;P 500 and Nasdaq-100 stock's move since the open (green above, red below), indices dashed. Waterfall: every stock now, strongest at the top; the 20 strongest and 20 weakest connect to their tiles. Hover a line, a bar, a bead or a tile to follow one stock; hover a sector to see its stocks. Click to open its chart. Displacement = move since the open ÷ a normal day's range. Prices from Yahoo, a few seconds behind (indices every 4 s, stocks every 12 s). A technical screen, not advice.",
-      labSub: "Holds of 2–40 days in a cash account, tested on 5 years of S&amp;P 1500 stocks after every cost. Click any stock on this page: its chart opens on the daily view with every past trade, the setup right now and its risk:reward.",
-      costWord: "trading", benchName: "S&amp;P 500", cashName: "In cash: S&amp;P 500 under its 200-DMA",
-      secSub: "Which sectors are running, what is moving them, and the stocks inside (S&amp;P 1500)",
-      secFoot: "A technical screen built from Yahoo and SEC data · prices a few seconds behind for what is on screen, about a minute for the rest · ETF sector moves, not official index values · not investment advice"
-    }
-  };
-  const all = {IN, US};
-  const pick = () => { try { return localStorage.getItem("mlab.market") || "IN"; } catch (e) { return "IN"; } };
-  const url = new URLSearchParams(location.search).get("m");
-  const id = (url && all[url.toUpperCase()]) ? url.toUpperCase() : pick();
+  const all = {IN};
+  const id = "IN";
 
   // minutes ahead of UTC that the exchange's clock is at a given instant (handles daylight saving)
   const offMin = (tz, ms) => {
@@ -50,9 +30,6 @@
   window.MARKETS = all;
   window.MK = all[id];
   window.setMarket = k => { try { localStorage.setItem("mlab.market", k); } catch (e) {} const u = new URL(location.href); u.searchParams.set("m", k); location.href = u.toString(); };
-  // every API call carries the market, so the same pages talk to the right engine
-  const f = window.fetch.bind(window);
-  window.fetch = (u, o) => (typeof u === "string" && u.startsWith("/api/") && window.MK.id === "US") ? f(u + (u.includes("?") ? "&" : "?") + "mkt=US", o) : f(u, o);
   // chart time axis: lightweight-charts labels in UTC by default, so ticks are formatted in the market's own time zone (the crosshair already is)
   window.tickFmt = (t, type) => {
     const d = new Date(t * 1000), o = {timeZone: window.MK.tz};

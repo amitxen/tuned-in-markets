@@ -1,7 +1,6 @@
 """Market-wide scan: every listed stock and ETF, not just the indexes.
 
-India: all NSE-listed equities (EQUITY_L.csv, about 2,600) and ETFs (about 360). US: every Nasdaq / NYSE /
-NYSE American / Arca / Cboe listing from Nasdaq's directory (about 5,600 stocks and 5,700 ETFs).
+India: all NSE-listed equities (EQUITY_L.csv, about 2,600) and ETFs (about 360).
 Prices come from Yahoo's batch feed, 20 symbols a call, four polite workers; one full sweep takes a few
 minutes and repeats while the market is open. The page shows breadth (how many rose and fell), the biggest
 movers, and lets any symbol open its chart."""
@@ -14,13 +13,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from sm import feed as IN
 from sm import market as SM
-from us import feed as UF
-from us import market as USM
-from us import universe as UU
 
-STATE = {"IN": {"rows": {}, "time": None, "sweeping": False, "total": 0}, "US": {"rows": {}, "time": None, "sweeping": False, "total": 0}}
-LISTS = {"IN": {}, "US": {}}
-MIN_PRICE = {"IN": 10, "US": 1}
+STATE = {"IN": {"rows": {}, "time": None, "sweeping": False, "total": 0}}
+LISTS = {"IN": {}}
+MIN_PRICE = {"IN": 10}
 LOCK = threading.Lock()
 
 
@@ -41,15 +37,9 @@ def india_list():
     return out
 
 
-def us_list():
-    UU.load_lists()
-    return {s: {"name": v["name"], "etf": bool(v.get("etf")) or " ETN" in v["name"] or "ETNs" in v["name"] or " due 20" in v["name"], "ex": v.get("ex", ""), "y": s}
-            for s, v in UU.U["all"].items() if "acquisition corp" not in v["name"].lower()}
-
-
 def lists(mk):
     if not LISTS[mk]:
-        LISTS[mk] = india_list() if mk == "IN" else us_list()
+        LISTS[mk] = india_list()
         STATE[mk]["total"] = len(LISTS[mk])
     return LISTS[mk]
 
@@ -99,14 +89,14 @@ def sweep(mk, log=print):
 
 
 def run(log=print):
-    last = {"IN": 0, "US": 0}
-    for _ in range(60):                                # the live tapes come first: the scan starts once either has prices (at most 5 minutes)
-        if IN.STATE["stocks"] or UF.STATE["stocks"]:
+    last = {"IN": 0}
+    for _ in range(60):                                # the live tape comes first: the scan starts once it has prices (at most 5 minutes)
+        if IN.STATE["stocks"]:
             break
         time.sleep(5)
     time.sleep(30)
     while True:
-        for mk, is_open in (("US", USM.is_open()), ("IN", SM.is_open())):
+        for mk, is_open in (("IN", SM.is_open()),):
             every = 300 if is_open else 3600
             if time.time() - last[mk] >= every:
                 last[mk] = time.time()

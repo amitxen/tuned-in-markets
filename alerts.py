@@ -1,6 +1,6 @@
-"""Alerts: what changed on the tape since the last look, for both markets.
+"""Alerts: what changed on the tape since the last look.
 
-Every 15 seconds the live tape (every F&O stock in India, every S&P 500 and Nasdaq-100 stock in the US) is compared
+Every 15 seconds the live tape (every F&O stock in India) is compared
 with the previous look. An alert is something that newly happened:
   STRUCTURE  a stock's latest 5-minute structure break is new (BOS = trend continues, CHoCH = first sign of a turn)
   SWEEP      price took out the previous day's high (PDH) or low (PDL) for the first time today
@@ -15,21 +15,19 @@ from collections import deque
 
 from sm import feed as IN
 from sm import market as SM
-from us import feed as UF
-from us import market as USM
 
-LOG = {"IN": deque(maxlen=400), "US": deque(maxlen=400)}
-SEEN = {"IN": {}, "US": {}}
+LOG = {"IN": deque(maxlen=400)}
+SEEN = {"IN": {}}
 LOCK = threading.Lock()
 SEQ = {"n": 0}
 
 
 def _tape(mk):
-    return (IN.STATE if mk == "IN" else UF.STATE)
+    return IN.STATE
 
 
 def _open(mk):
-    return SM.is_open() if mk == "IN" else USM.is_open()
+    return SM.is_open()
 
 
 def _emit(mk, sym, kind, text, direction, ltp, pct):
@@ -41,7 +39,7 @@ def _emit(mk, sym, kind, text, direction, ltp, pct):
 def look(mk):
     st = _tape(mk)
     seen, first = SEEN[mk], not SEEN[mk].get("_ready")
-    day = (SM.now_ist() if mk == "IN" else USM.now_et()).date().isoformat()
+    day = SM.now_ist().date().isoformat()
     if seen.get("_day") != day:
         seen.clear()
         seen["_day"] = day
@@ -81,7 +79,7 @@ def look(mk):
 
 def run(log=print):
     while True:
-        for mk in ("IN", "US"):
+        for mk in ("IN",):
             try:
                 if _tape(mk)["stocks"]:
                     look(mk)

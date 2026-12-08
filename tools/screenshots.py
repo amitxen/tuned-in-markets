@@ -13,7 +13,7 @@ except ImportError:
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default="http://localhost:8810")
-ap.add_argument("--market", default="US", choices=["US", "IN"])
+ap.add_argument("--market", default="IN", choices=["IN"])
 ap.add_argument("--deep", default="", help="a symbol you already ran deep research on, to capture the report")
 ap.add_argument("--out", default="docs/img")
 ap.add_argument("--exe", default="", help="path to a Chrome/Chromium binary if Playwright's own is not installed")

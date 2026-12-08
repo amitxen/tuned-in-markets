@@ -8,19 +8,19 @@ import time
 from datetime import date, datetime
 
 from sm import feed as IN
-from us import market as M
+from sm import market as M
 
 FILE = M.DATA / "watchlist.json"
 LOCK = threading.Lock()
 FIRED = {}
-SNAP = {"US": {"t": 0, "v": {}}, "IN": {"t": 0, "v": {}}}
+SNAP = {"IN": {"t": 0, "v": {}}}
 
 
 def _load():
     try:
         return json.loads(FILE.read_text())
     except Exception:
-        return {"US": {}, "IN": {}}
+        return {"IN": {}}
 
 
 def _save(d):
@@ -28,8 +28,7 @@ def _save(d):
 
 
 def norm(mk, sym):
-    sym = sym.strip().upper()
-    return sym.replace(".", "-") if mk == "US" else sym
+    return sym.strip().upper()
 
 
 def add(mk, sym, note="", target=None, price=None):
@@ -96,9 +95,6 @@ def quotes(mk, syms):
 
 def _name(mk, sym):
     try:
-        if mk == "US":
-            from us import universe as U
-            return (U.U["list"].get(sym) or U.U["all"].get(sym) or {}).get("name") or sym
         from sx import universe as IU
         return (IU.U["list"].get(sym) or {}).get("name") or (IU.U["cls"].get(sym) or {}).get("name") or sym
     except Exception:
@@ -172,7 +168,7 @@ def _check(mk, emit):
 def run(log=print):
     import alerts
     while True:
-        for mk in ("US", "IN"):
+        for mk in ("IN",):
             try:
                 _check(mk, alerts._emit)
             except Exception as e:

@@ -11,9 +11,8 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from sm import market as _M          # noqa: E402
+from sm import market as M          # noqa: E402
 from . import mk                     # noqa: E402
-M = mk.M if mk.US else _M
 
 ROOT = M.DATA / mk.BARS
 INDICES = mk.INDICES
@@ -25,9 +24,7 @@ def yahoo(sym):
 
 
 def universe():
-    """Nifty 500 plus every F&O stock (NSE's own lists); for the US copy, the S&P 1500."""
-    if mk.US:
-        return mk.universe()
+    """Nifty 500 plus every F&O stock (NSE's own lists)."""
     b = M.get("https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv").decode()
     syms = {r["Symbol"] for r in csv.DictReader(io.StringIO(b))}
     try:

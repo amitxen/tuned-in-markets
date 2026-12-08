@@ -14,7 +14,6 @@ from datetime import timedelta
 from pathlib import Path
 
 from sm import market as SM
-from us import market as USM
 
 ROOT = Path(__file__).resolve().parent
 OUT = SM.DATA / "deep"
@@ -37,17 +36,16 @@ def llm_ready():
 
 
 def ticker(mk, sym):
-    """Yahoo-style ticker, which TradingAgents resolves per market: RELIANCE.NS in India, plain AAPL / BRK-B in the US."""
-    sym = sym.upper().replace(".", "-") if mk == "US" else sym.upper()
-    return sym if mk == "US" or sym.startswith("^") else sym + ".NS"
+    """Yahoo-style ticker, which TradingAgents resolves: RELIANCE.NS for an NSE stock."""
+    sym = sym.upper()
+    return sym if sym.startswith("^") else sym + ".NS"
 
 
 def trade_date(mk):
-    d = USM.last_session() if mk == "US" else SM.now_ist().date()
-    if mk == "IN":
-        hol = SM.holidays()
-        while not SM.is_trading_day(d, hol):
-            d -= timedelta(days=1)
+    d = SM.now_ist().date()
+    hol = SM.holidays()
+    while not SM.is_trading_day(d, hol):
+        d -= timedelta(days=1)
     return d.isoformat()
 
 

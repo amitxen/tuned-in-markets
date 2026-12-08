@@ -11,7 +11,6 @@ echo Setting up a private Python environment...
 .venv\Scripts\python -m pip install -q -r requirements.txt
 if not exist data mkdir data
 if not exist .env copy .env.example .env >nul
-.venv\Scripts\python tools\setup_contact.py
 echo.
 echo Installed. Start Tuned in Markets by double-clicking run.bat
 echo The first start builds your data and the strategy lab in the background. Give it 30 to 40 minutes the very first time.

@@ -6,7 +6,7 @@ import urllib.parse
 
 import pandas as pd
 
-from us import market as M
+from sm import market as M
 
 ANNUAL = {"TotalRevenue": "revenue", "GrossProfit": "gross", "OperatingIncome": "opinc", "NetIncome": "net", "OperatingCashFlow": "ocf",
           "CapitalExpenditure": "capex", "FreeCashFlow": "fcf", "StockholdersEquity": "equity", "TotalDebt": "debt",

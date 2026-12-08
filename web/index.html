@@ -58,7 +58,7 @@ html,body{margin:0;background:#edf0f3}
 <body>
 <!-- Each part keeps its own styles and code inside its own shadow root, so the two never clash
      and more parts can be added below the same way. -->
-<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><button data-m="US">US</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
+<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
 <div id="dm"><div class="box"><div class="hd"><b>Before you rely on anything here</b><button id="dx">Close</button></div><div class="bd">
 <div class="tl">Personal use only. Not financial advice. You are responsible for any trades you place.</div>
 <h5>Personal use only</h5>
@@ -68,15 +68,12 @@ html,body{margin:0;background:#edf0f3}
 <h5>You are responsible for your trades</h5>
 <p>Any order you place is your decision and your risk. You can lose money, including all of it. Check prices and facts with your broker and with primary sources before you act.</p>
 <h5>Timing and accuracy</h5>
-<ul><li>Live prices refresh every 3 to 15 seconds. US prices typically trail the exchange by about 10 to 20 seconds and Indian stocks by a few seconds. Some indices, such as the Sensex, are 15 minutes late. Do not use any of it to time an entry to the second.</li>
+<ul><li>Live prices refresh every 3 to 15 seconds. Indian stocks typically trail the exchange by a few seconds. Some indices, such as the Sensex, are 15 minutes late. Do not use any of it to time an entry to the second.</li>
 <li>Fundamentals, filings, scores and screens are rebuilt daily or weekly. They can be incomplete, restated or out of date.</li>
 <li>Backtests are simulated trades with assumed costs on past data. They do not predict the future.</li></ul>
 <h5>Where the data comes from</h5>
-<ul><li>Yahoo Finance: prices, charts, daily history</li><li>SEC EDGAR: US company filings and insider forms</li><li>NSE India: flows, options, bulk deals, holidays</li><li>Nasdaq: index membership lists</li><li>Google News: headlines</li></ul>
+<ul><li>Yahoo Finance: prices, charts, daily history</li><li>NSE India: flows, options, bulk deals, holidays</li><li>Google News: headlines</li></ul>
 <p>The app paces its own requests. If a source blocks you or changes its rules, that part of the app stops working until it is updated.</p>
-<h5>Your contact for SEC requests</h5>
-<p id="secmsg">The SEC asks everyone who fetches its data by program to say who they are. Enter your own name and email. They stay in the <code>.env</code> file on your computer and are sent only to the SEC, in the request header it asks for.</p>
-<form id="secform"><input id="secn" placeholder="Your name" autocomplete="name"><input id="sece" placeholder="you@example.com" autocomplete="email" type="email"><button>Save</button></form>
 <h5>AI research (optional)</h5>
 <p>Deep research uses your own API key from OpenAI or another provider. You pay that provider directly, a few cents to about fifteen cents per stock. Your key stays in <code>.env</code> and is sent only to that provider. The report is written by AI, can contain mistakes, and is not advice.</p>
 <h5>No warranty</h5>
@@ -115,24 +112,16 @@ async function mount(hostId, url) {
   code.forEach(c => new Function("document", c)(scoped));
 }
 document.querySelectorAll("#mkt button").forEach(b => { b.classList.toggle("on", b.dataset.m === MK.id); b.onclick = () => b.dataset.m !== MK.id && setMarket(b.dataset.m); });
-document.getElementById("mktnote").textContent = MK.id === "IN" ? "NSE · 09:15 to 15:30 IST" : "US exchanges · 09:30 to 16:00 ET · S&P 1500 map, S&P 500 + Nasdaq-100 tape";
+document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
 
-// ---------- notice, SEC contact, warm-up status ----------
+// ---------- notice, warm-up status ----------
 (() => {
   const $ = id => document.getElementById(id), dm = $("dm");
-  const open = (focusSec) => { dm.classList.add("open"); poll(); if (focusSec) { $("secmsg").scrollIntoView({block: "center"}); $("secn").focus(); } };
-  $("disc").onclick = () => open(false);
+  const open = () => { dm.classList.add("open"); poll(); };
+  $("disc").onclick = () => open();
   $("dx").onclick = () => dm.classList.remove("open");
   dm.onclick = e => { if (e.target === dm) dm.classList.remove("open"); };
   document.addEventListener("keydown", e => e.key === "Escape" && dm.classList.remove("open"));
-  const fill = async () => { try { const s = await (await fetch("/api/settings")).json(); $("secn").value = s.sec_name || ""; $("sece").value = s.sec_email || ""; return s; } catch (e) { return {}; } };
-  $("secform").onsubmit = async e => {
-    e.preventDefault();
-    const r = await fetch("/api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("secn").value, email: $("sece").value})});
-    const d = await r.json(); const m = $("secmsg");
-    if (r.ok) poll();
-    m.innerHTML = r.ok ? '<span class="ok">Saved. US company data will load from now on.</span>' : `<span class="bad">${d.error || "Could not save."}</span>`;
-  };
   const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
   let last = null;
   async function poll() {
@@ -144,14 +133,12 @@ document.getElementById("mktnote").textContent = MK.id === "IN" ? "NSE · 09:15 
       const w = $("warm");
       const nseBad = MK.id === "IN" && s.nse && s.nse.ok === false;
       w.innerHTML = nseBad ? `<i></i>NSE is not answering (${String(s.nse.err || "blocked").slice(0, 24)})` : busy ? `<i></i>Warming up${s.progress ? ": " + String(s.progress).slice(0, 48) : ""}` : "";
-      w.title = nseBad ? "NSE India's site is refusing this computer, so some India data is limited. The US side is not affected. The app retries by itself." : busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
-      $("dstat").innerHTML = row("Live prices updated", age === null ? "waiting for the first prices" : age + " s ago") + row("Stocks with price history", s.history ?? "n/a") + row("Strategy lab", labTxt) +
-        row("SEC contact", s.sec_ready ? '<span class="ok">set</span>' : '<span class="bad">not set</span>');
+      w.title = nseBad ? "NSE India's site is refusing this computer, so some India data is limited. The app retries by itself." : busy ? "First minutes after a start: the app is loading history in the background. Live prices may update slowly until this clears." : "";
+      $("dstat").innerHTML = row("Live prices updated", age === null ? "waiting for the first prices" : age + " s ago") + row("Stocks with price history", s.history ?? "n/a") + row("Strategy lab", labTxt);
       return s;
     } catch (e) { $("dstat").innerHTML = row("The app is not answering", ""); }
   }
   poll(); setInterval(poll, 10000);
-  fill().then(async s => { const st = last || await poll(); if (MK.id === "US" && st && st.sec_ready === false) open(true); });
 })();
 // ---------- alerts: new structure breaks, sweeps and big moves on the tape ----------
 (() => {

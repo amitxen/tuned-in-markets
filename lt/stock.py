@@ -1,5 +1,5 @@
 """The long-term view of one stock: ten years of fundamentals, ratios, valuation against its own history, a weekly price
-history, dividends, earnings, ownership and insiders. US figures come from SEC filings, India's from Yahoo's statements
+history, dividends, earnings and ownership. The figures come from Yahoo's statements
 (about four years) and NSE; every block names its source and a missing number stays missing. Cached 12 hours per stock."""
 import json
 import time
@@ -7,9 +7,8 @@ import time
 import numpy as np
 import pandas as pd
 
-from us import market as M
+from sm import market as M
 from . import events as EV
-from . import sec as SEC
 from . import yf as YF
 
 DIR = M.DATA / "lt"
@@ -60,28 +59,6 @@ def _stats(series, now):
             "p25": round(float(s.quantile(.25)), 1), "p75": round(float(s.quantile(.75)), 1), "pctile": round(float((s < now).mean() * 100)), "n": int(len(s))}
 
 
-def valuation_us(df, splits, pit):
-    """P/E and P/S every week for ten years, using only what was filed by that day (first-filed values) and the price as
-    quoted on that day (Yahoo's split adjustment undone, because the filings it is divided by are not adjusted)."""
-    if not pit:
-        return None
-    px = YF.unadjusted(df, splits)
-    q = sorted(pit, key=lambda x: x["end"])
-    dates, pe, ps = [], [], []
-    for d, price in px.items():
-        day = d.strftime("%Y-%m-%d")
-        known = [x for x in q if x["filed"] <= day]
-        last4 = known[-4:]
-        ok = len(last4) == 4 and (pd.Timestamp(day) - pd.Timestamp(last4[0]["end"])).days < 420
-        eps = sum(x["eps"] for x in last4) if ok and all(x["eps"] is not None for x in last4) else None
-        rev = sum(x["revenue"] for x in last4) if ok and all(x["revenue"] is not None for x in last4) else None
-        sh = next((x["shares"] for x in reversed(known) if x["shares"]), None)
-        dates.append(day)
-        pe.append(round(float(price / eps), 2) if eps and eps > 0 else None)
-        ps.append(round(float(price * sh / rev), 2) if rev and rev > 0 and sh else None)
-    return {"dates": dates, "pe": pe, "ps": ps}
-
-
 def valuation_annual(df, annual, lag_days=75):
     """India: P/E from each fiscal year's reported EPS, from 75 days after the year ends (when results are public)."""
     rows = [(pd.Timestamp(a["end"]) + pd.Timedelta(days=lag_days), a["eps"], a.get("revenue"), a.get("shares")) for a in annual if a.get("eps")]
@@ -100,74 +77,37 @@ def valuation_annual(df, annual, lag_days=75):
     return {"dates": dates, "pe": pe, "ps": ps}
 
 
-def adjust_splits(rows, splits):
-    """Filings state share counts and per-share figures as they were when filed; a later stock split makes them look like a jump.
-    Restate each one to today's shares: only splits after the day the figure was filed apply (a later filing is already adjusted)."""
-    for r in rows:
-        for key, inv in (("shares", False), ("eps", True)):
-            f, v = r.pop(key + "_f", None), r.get(key)
-            if v is None or not f:
-                continue
-            fac = 1.0
-            for d, ratio in splits:
-                if d.strftime("%Y-%m-%d") > f:
-                    fac *= ratio
-            r[key] = v / fac if inv else v * fac
-
-
 def build(mk, sym):
-    y = sym if mk == "US" else sym + ".NS"
-    y = y.replace(".", "-") if mk == "US" and "." in y else y
+    y = sym + ".NS"
     out = {"sym": sym, "mkt": mk, "built": int(time.time()), "notes": []}
     financial = False
-    try:
-        from us import universe as U
-        financial = ((U.U["list"].get(sym) or {}).get("sector") == "Financials") if mk == "US" else False
-    except Exception:
-        pass
     df = splits = divs = meta = None
     try:
         df, splits, divs, meta = YF.weekly(y)
     except Exception as e:
         out["notes"].append(f"Price history unavailable ({type(e).__name__}).")
-    out["currency"] = (meta or {}).get("currency") or ("USD" if mk == "US" else "INR")
-    if mk == "US":
-        f = None
-        try:
-            f = SEC.fundamentals(sym)
-        except Exception as e:
-            out["notes"].append(f"SEC filings unavailable ({type(e).__name__}).")
-        if f:
-            if splits:
-                adjust_splits(f["annual"], splits)
-                adjust_splits(f["quarterly"], splits)
-            out.update(source="SEC filings (EDGAR), in $ million; per-share figures restated for splits", unit="$ million", annual=f["annual"], quarterly=f["quarterly"])
-            if df is not None:
-                out["valuation"] = valuation_us(df, splits, f["pit"])
-        else:
-            out.update(source="no SEC filings found for this ticker", unit="$ million", annual=[], quarterly=[])
-    else:
-        st = None
-        try:
-            st = YF.statements(y)
-        except Exception as e:
-            out["notes"].append(f"Yahoo statements unavailable ({type(e).__name__}).")
-        ann, qs = (st or {}).get("annual", []), (st or {}).get("quarterly", [])
-        for rows in (ann, qs):
-            for r in rows:
-                for k in YF.MONEY:
-                    if r.get(k) is not None:
-                        r[k] = r[k] / CRORE
-                if r.get("capex") is not None:
-                    r["capex"] = abs(r["capex"])
-                if r.get("div") is not None:
-                    r["div"] = abs(r["div"])
-                if r.get("shares") is not None:
-                    r["shares"] = r["shares"] / 1e6
-        out.update(source="Yahoo company statements (about 4 fiscal years), in ₹ crore", unit="₹ crore", annual=ann, quarterly=qs)
-        if df is not None and ann:
-            out["valuation"] = valuation_annual(df, ann)
-            out["notes"].append("India valuation history uses each year's reported EPS from Yahoo and can look off around splits and bonus issues.")
+    out["currency"] = (meta or {}).get("currency") or "INR"
+    st = None
+    try:
+        st = YF.statements(y)
+    except Exception as e:
+        out["notes"].append(f"Yahoo statements unavailable ({type(e).__name__}).")
+    ann, qs = (st or {}).get("annual", []), (st or {}).get("quarterly", [])
+    for rows in (ann, qs):
+        for r in rows:
+            for k in YF.MONEY:
+                if r.get(k) is not None:
+                    r[k] = r[k] / CRORE
+            if r.get("capex") is not None:
+                r["capex"] = abs(r["capex"])
+            if r.get("div") is not None:
+                r["div"] = abs(r["div"])
+            if r.get("shares") is not None:
+                r["shares"] = r["shares"] / 1e6
+    out.update(source="Yahoo company statements (about 4 fiscal years), in ₹ crore", unit="₹ crore", annual=ann, quarterly=qs)
+    if df is not None and ann:
+        out["valuation"] = valuation_annual(df, ann)
+        out["notes"].append("India valuation history uses each year's reported EPS from Yahoo and can look off around splits and bonus issues.")
     out["ratios"] = ratios(out.get("annual") or [], financial)
     out["financial"] = financial
     v = out.get("valuation")

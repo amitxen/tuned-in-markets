@@ -12,7 +12,6 @@ echo "Setting up a private Python environment..."
 .venv/bin/python -m pip install -q -r requirements.txt
 mkdir -p data
 [ -f .env ] || cp .env.example .env
-.venv/bin/python tools/setup_contact.py
 echo
 echo "Installed. Start Tuned in Markets with:  ./run.sh"
 echo "The first start builds your data and the strategy lab in the background. Give it 30 to 40 minutes the very first time."

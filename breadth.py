@@ -1,6 +1,6 @@
 """Market breadth: how healthy the market is underneath the index.
 
-For the S&P 1500 (US) or the Nifty 500 (India): the share of stocks above their 200-day and 50-day averages, how many are at a
+For the Nifty 500: the share of stocks above their 200-day and 50-day averages, how many are at a
 52-week high or low, how many rose and fell today, and the market's fear gauge (VIX, or India VIX). Each close the day's reading is
 saved, so the page can draw the advance-decline line and the trend of the 200-day share over time. All of it comes from the daily bars
 and live prices the dashboard already holds; nothing is estimated."""
@@ -13,30 +13,23 @@ import pandas as pd
 
 from sm import feed as IN
 from sm import market as SM
-from us import market as USM
 
-CACHE = {"US": {"t": 0, "v": None}, "IN": {"t": 0, "v": None}}
+CACHE = {"IN": {"t": 0, "v": None}}
 LOCK = threading.Lock()
-VIX = {"US": "^VIX", "IN": "^INDIAVIX"}
+VIX = {"IN": "^INDIAVIX"}
 
 
 def _universe(mk):
-    if mk == "US":
-        from us import sector as SC
-        from us import universe as U
-        return U.U["hist"], list(U.U["list"]), (lambda s: SC.price(s)), "IDX:^GSPC"
     from sx import live as L
     from sx import universe as IU
     return IU.U["hist"], list(IU.U["list"]), (lambda s: L.price(s)), "IDX:NIFTY 50"
 
 
 def _open(mk):
-    return USM.is_open() if mk == "US" else SM.is_open()
+    return SM.is_open()
 
 
 def last_session(mk):
-    if mk == "US":
-        return USM.last_session().isoformat()
     d = SM.now_ist().date()
     hol = SM.holidays()
     while not SM.is_trading_day(d, hol):
@@ -89,7 +82,7 @@ def compute(mk):
         pass
     return {"n": n, "above200": round(a200 / n200 * 100, 1) if n200 else None, "above50": round(a50 / n50 * 100, 1) if n50 else None, "n200": n200,
             "new_highs": int(nh), "new_lows": int(nl), "near_high": int(near), "adv": int(adv), "dec": int(dec), "flat": int(flat), "vix": vix,
-            "universe": "S&P 1500" if mk == "US" else "Nifty 500", "session": last_session(mk), "open": _open(mk)}
+            "universe": "Nifty 500", "session": last_session(mk), "open": _open(mk)}
 
 
 def record(mk, v):

@@ -35,19 +35,3 @@ def save(key, value, path=None):
         out.append(f"{key}={value}")
     p.write_text("\n".join(out) + "\n")
     os.environ[key] = value
-
-
-def sec_user_agent():
-    """SEC asks every automated client to name itself and give a contact. Each user supplies their own (SEC_CONTACT_NAME, SEC_CONTACT_EMAIL)."""
-    name, mail = os.environ.get("SEC_CONTACT_NAME", "").strip(), os.environ.get("SEC_CONTACT_EMAIL", "").strip()
-    if name and mail:
-        return f"TunedInMarkets personal-use research ({name} {mail})"
-    return "TunedInMarkets personal-use research app"
-
-
-def sec_ready():
-    return bool(os.environ.get("SEC_CONTACT_NAME", "").strip() and "@" in os.environ.get("SEC_CONTACT_EMAIL", ""))
-
-
-def sec_headers():
-    return {"User-Agent": sec_user_agent(), "Accept-Encoding": "identity"}

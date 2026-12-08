@@ -64,7 +64,7 @@ def fno_list():
     rows = M.get_json(f"https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol={q}")["data"]["data"]
     return {r["symbol"]: {"name": (r.get("companyName") or r["symbol"]).title(), "open": r.get("open"), "high": r.get("dayHigh"),
                           "low": r.get("dayLow"), "prev": r.get("previousClose"), "ltp": r.get("lastPrice"),
-                          "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1), "ffmc": r.get("ffmc") or 0}
+                          "value_cr": round((r.get("totalTradedValue") or 0) / 1e7, 1), "vol": r.get("totalTradedVolume") or 0, "ffmc": r.get("ffmc") or 0}
             for r in rows if r.get("series") == "EQ"}
 
 
@@ -107,6 +107,16 @@ def daily_bars(y, rng="3mo"):
                         index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["close"])
 
 
+def avg_volume(past):
+    """Average daily volume of the completed days before today: the last 20 days when all 20 have a volume, else the average of
+    whatever the last 30 days hold (same rule as the Swing Tracker's RVOL)."""
+    v20 = [float(x) for x in past["volume"].iloc[-20:] if x == x and x]
+    if len(v20) == 20:
+        return sum(v20) / 20
+    v30 = [float(x) for x in past["volume"].iloc[-30:] if x == x and x]
+    return sum(v30) / len(v30) if v30 else None
+
+
 def load_daily(symbols, log=print):
     out, today = {}, M.now_ist().date()
     for i, s in enumerate(symbols):
@@ -116,7 +126,7 @@ def load_daily(symbols, log=print):
             if len(past) >= 15:
                 rng = (past["high"] - past["low"]) / past["close"] * 100
                 out[s] = {"pdh": float(past["high"].iloc[-1]), "pdl": float(past["low"].iloc[-1]),
-                          "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean())}
+                          "pdc": float(past["close"].iloc[-1]), "range": float(rng.iloc[-20:].mean()), "avgvol": avg_volume(past)}
         except Exception:
             pass
         if i % 50 == 0:
@@ -178,7 +188,8 @@ def cycle(stocks_too, structure):
             ind = STATE["industry"].get(s, "")
             row = {"sym": s, "name": nse["name"], "sector": sector_of(s, ind), "ltp": round(ltp, 2), "pct": round((ltp / prev - 1) * 100, 2),
                    "from_open": round(fo, 2), "disp": round(fo / ((dly or {}).get("range") or 2.0), 2), "path": path(cl, opn),
-                   "value_cr": nse.get("value_cr"), "ffmc": nse.get("ffmc", 0)}
+                   "value_cr": nse.get("value_cr"), "ffmc": nse.get("ffmc", 0),
+                   "rvol": round(nse["vol"] / dly["avgvol"] * 100) if dly and dly.get("avgvol") and nse.get("vol") else None}
             b = bars5(cl, opn)
             if b is not None:
                 row["bars"] = [[round(float(x), 2) for x in r] for r in b[["open", "high", "low", "close"]].values]

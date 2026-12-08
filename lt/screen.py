@@ -1,8 +1,7 @@
-"""The long-term screener: every stock of the S&P 1500 (US) and the Nifty 500 (India), ranked on quality, growth, value,
+"""The long-term screener: every stock of the Nifty 500, ranked on quality, growth, value,
 trend and shareholder returns, from reported figures only.
 
-US: SEC's bulk XBRL "frames" (one call returns one reported figure for every company), five calendar years, so a company
-with a September year-end is matched to the nearest calendar year. India: Yahoo's company statements, about four fiscal years.
+Yahoo's company statements, about four fiscal years.
 Each score is a percentile rank inside the universe (100 = best), averaged over the factors that exist; a missing factor is
 skipped, never filled. The rank is a way to shortlist, not a forecast: the universe is today's index members (survivors), and
 the figures are as reported."""
@@ -15,86 +14,14 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
-from us import market as M
-from us import research as R
-from . import sec as SEC
+from sm import market as M
 from . import stock as ST
 from . import yf as YF
 
 DIR = M.DATA
-BUILD = {"US": {"state": "idle", "msg": ""}, "IN": {"state": "idle", "msg": ""}}
-TABLE = {"US": None, "IN": None}
+BUILD = {"IN": {"state": "idle", "msg": ""}}
+TABLE = {"IN": None}
 W = {"quality": 30, "growth": 25, "value": 25, "trend": 10, "holders": 10}
-
-
-def _frame(tag, unit, period, taxonomy="us-gaap"):
-    d = R._sec(f"https://data.sec.gov/api/xbrl/frames/{taxonomy}/{tag}/{unit}/{period}.json", 60)
-    return {x["cik"]: x["val"] for x in d["data"]}
-
-
-def _merged(tags, unit, period):
-    """One reported figure per company for the period; the first tag a company uses wins."""
-    out = {}
-    for t in tags:
-        try:
-            for cik, v in _frame(t, unit, period).items():
-                out.setdefault(cik, v)
-        except Exception:
-            pass
-        time.sleep(0.11)
-    return out
-
-
-def us_figures(log=print):
-    """{cik: [annual rows oldest first]} from the SEC's bulk frames, five calendar years, in $ million."""
-    y1 = date.today().year - 1
-    years = list(range(y1 - 4, y1 + 1))
-    # the newest year is complete only once most companies have filed: use it if thousands reported, else step back a year
-    probe = _merged(["NetIncomeLoss"], "USD", f"CY{years[-1]}")
-    if len(probe) < 3000:
-        years = [y - 1 for y in years]
-    table = {}
-    flows = {"revenue": SEC.REV[:5], "gross": ["GrossProfit"], "opinc": ["OperatingIncomeLoss"], "net": SEC.TAGS["net"][0][:2], "ocf": SEC.TAGS["ocf"][0], "capex": SEC.TAGS["capex"][0],
-             "div": SEC.TAGS["div"][0]}
-    for i, y in enumerate(years):
-        log(f"screener US: SEC figures for {y}")
-        rows = {}
-        for name, tags in flows.items():
-            for cik, v in _merged(tags, "USD", f"CY{y}").items():
-                rows.setdefault(cik, {})[name] = v / 1e6
-        for cik, v in _merged(SEC.TAGS["eps"][0], "USD-per-shares", f"CY{y}").items():
-            rows.setdefault(cik, {})["eps"] = v
-        for cik, v in _merged(SEC.TAGS["shares"][0], "shares", f"CY{y}").items():
-            rows.setdefault(cik, {})["shares"] = v / 1e6
-        for name, (tags, unit) in SEC.INST.items():
-            for cik, v in _merged(tags, unit, f"CY{y}Q4I").items():
-                rows.setdefault(cik, {})[name] = v / 1e6
-        for cik, r in rows.items():
-            r["fy"] = str(y)
-            r["end"] = f"{y}-12-31"
-            r["fcf"] = r["ocf"] - r["capex"] if "ocf" in r and "capex" in r else None
-            table.setdefault(cik, []).append(r)
-    return table, years
-
-
-def cik_map():
-    p = DIR / "sec_tickers.json"
-    try:
-        d = json.loads(p.read_text())
-        if time.time() - d["t"] > 30 * 86400:
-            raise ValueError
-    except Exception:
-        raw = R._sec("https://www.sec.gov/files/company_tickers.json")
-        d = {"t": time.time(), "m": {v["ticker"].upper(): v["cik_str"] for v in raw.values()}}
-        p.write_text(json.dumps(d))
-    return d["m"]
-
-
-def _market_us(sym, quotes, hist):
-    q = quotes.get(sym) or {}
-    h = hist.get(sym)
-    m = {"price": q.get("regularMarketPrice"), "mcap": (q.get("marketCap") or 0) / 1e6 or None, "div_yield": (q.get("trailingAnnualDividendYield") or 0) * 100 or None}
-    return m, h
 
 
 def _ret12(h):
@@ -253,35 +180,9 @@ def score(rows):
     return rows
 
 
-def build_us(log=print):
-    from us import sector as SC
-    from us import universe as U
-    BUILD["US"].update(state="building", msg="reading the SEC's reported figures")
-    table, years = us_figures(log)
-    cm = cik_map()
-    quotes, hist = SC.S["quotes"], U.U["hist"]
-    b12 = _ret12(hist.get("IDX:^GSPC"))
-    rows = []
-    for sym, v in U.U["list"].items():
-        cik = v.get("cik") or cm.get(sym.replace("-", ".").upper()) or cm.get(sym.upper())
-        ann = sorted(table.get(int(cik), []) if cik else [], key=lambda r: r["fy"])
-        if not ann:
-            continue
-        financial = v["sector"] == "Financials"
-        mk, h = _market_us(sym, quotes, hist)
-        rows.append(_row(sym, v["name"], v["sector"], ann, mk, h, financial, "$M", b12))
-    rows = score(rows)
-    out = {"built": int(time.time()), "mkt": "US", "unit": "$ million", "years": years, "n": len(rows),
-           "universe": "S&P 1500 (today's members)", "source": "SEC XBRL filings (bulk frames, calendar-year aligned), Yahoo prices"}
-    TABLE["US"] = {**out, "rows": rows}
-    (DIR / "lt_screen_US.json").write_text(json.dumps(TABLE["US"], default=float))
-    BUILD["US"].update(state="ready", msg="")
-    log(f"screener US: {len(rows)} companies ranked")
-
-
 def build_in(log=print):
     from sx import universe as IU
-    from us import yahoo as Y
+    from . import yahoo as Y
     BUILD["IN"].update(state="building", msg="reading company statements")
     syms = sorted(IU.U["list"]) or sorted(IU.nifty500())
     try:
@@ -349,7 +250,7 @@ def ensure(mk, log=print):
     if t and time.time() - t["built"] < 7 * 86400:
         return
     try:
-        (build_us if mk == "US" else build_in)(log)
+        build_in(log)
     except Exception as e:
         BUILD[mk].update(state="error", msg=f"{type(e).__name__}: {e}")
         log(f"screener {mk}: {type(e).__name__}: {e}")
