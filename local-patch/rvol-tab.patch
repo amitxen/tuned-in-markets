@@ -40,10 +40,10 @@ index 0000000..43a5e5f
 +"""
 diff --git a/rvx/engine.py b/rvx/engine.py
 new file mode 100644
-index 0000000..170229d
+index 0000000..dca26cc
 --- /dev/null
 +++ b/rvx/engine.py
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,345 @@
 +"""RVX engine: time-adjusted RVOL, traded-value RVOL, price confirmation, and a snapshot log to measure what works.
 +
 +Self-contained: it reads NSE (one call a minute while the market is open) and Yahoo 5-minute history (once a day). It does not use
@@ -54,6 +54,7 @@ index 0000000..170229d
 +"""
 +import bisect
 +import csv
++import pickle
 +import threading
 +import time
 +import urllib.parse
@@ -71,6 +72,7 @@ index 0000000..170229d
 +YH = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?interval=5m&range=1mo"
 +LOG_T = 1.5                               # thresholds used for the score written to the snapshot log
 +
++UNIVERSE = "NIFTY 500"                    # NSE index whose stocks are scored (one call returns all of them with volume and value)
 +STATE = {"rows": [], "time": None, "m": None, "live": False, "nifty": None, "data_date": None, "expiry": False, "err": "",
 +         "hist": {"n": 0, "total": 0, "done": False}}
 +HIST, BASE, RING, NAMES = {}, {}, {}, {}
@@ -98,16 +100,38 @@ index 0000000..170229d
 +
 +
 +def load_hist(syms, log):
++    """Fetch each stock's 5-minute history once a day. Completed sessions do not change during the day, so they are cached on disk and a
++    restart later the same day reads them back instead of fetching ~500 stocks again."""
++    today = M.now_ist().date()
++    cache = DATA / f"hist-{today.isoformat()}.pkl"
 +    STATE["hist"] = {"n": 0, "total": len(syms), "done": False}
-+    for i, s in enumerate(syms):
++    HIST.clear()                              # a new day: yesterday's in-memory copy is stale
++    try:
++        if cache.exists():
++            with open(cache, "rb") as fh:
++                HIST.update(pickle.load(fh))
++    except Exception:
++        pass
++    todo = [s for s in syms if s not in HIST]
++    STATE["hist"]["n"] = len(syms) - len(todo)
++    for i, s in enumerate(todo):
 +        try:
 +            HIST[s] = hist_one(s)
 +        except Exception:
 +            pass
-+        STATE["hist"]["n"] = i + 1
++        STATE["hist"]["n"] += 1
 +        if i % 50 == 0:
-+            log(f"rvx history {i}/{len(syms)}")
-+        time.sleep(0.25)
++            log(f"rvx history {i}/{len(todo)}")
++        time.sleep(0.2)
++    if todo:
++        try:
++            DATA.mkdir(parents=True, exist_ok=True)
++            for old in DATA.glob("hist-*.pkl"):
++                old.unlink()
++            with open(cache, "wb") as fh:
++                pickle.dump({s: {d: v for d, v in days.items() if d < today} for s, days in HIST.items()}, fh)
++        except Exception:
++            pass
 +    STATE["hist"]["done"] = True
 +    BASE.clear()
 +
@@ -167,8 +191,7 @@ index 0000000..170229d
 +
 +# ---------- NSE snapshot ----------
 +def nse_rows():
-+    q = urllib.parse.quote("SECURITIES IN F&O")
-+    d = M.get_json(NSE + q)["data"]["data"]
++    d = M.get_json(NSE + urllib.parse.quote(UNIVERSE))["data"]["data"]
 +    rows = {r["symbol"]: r for r in d if r.get("series") == "EQ"}
 +    nifty = None
 +    try:
@@ -181,11 +204,14 @@ index 0000000..170229d
 +
 +def data_date_of(rows):
 +    ds = []
-+    for r in list(rows.values())[:40]:
-+        try:
-+            ds.append(datetime.strptime(r["lastUpdateTime"][:11], "%d-%b-%Y").date())
-+        except Exception:
-+            pass
++    for r in list(rows.values())[:60]:
++        t = str(r.get("lastUpdateTime") or "")
++        for fmt, n in (("%Y-%m-%d", 10), ("%d-%b-%Y", 11)):     # NSE writes the date either way depending on the list
++            try:
++                ds.append(datetime.strptime(t[:n], fmt).date())
++                break
++            except Exception:
++                pass
 +    return max(set(ds), key=ds.count) if ds else M.now_ist().date()
 +
 +
@@ -491,7 +517,7 @@ index 5321b19..6278196 100644
  // ---------- notice, warm-up status ----------
 diff --git a/web/rvol.html b/web/rvol.html
 new file mode 100644
-index 0000000..c805d84
+index 0000000..e7d6792
 --- /dev/null
 +++ b/web/rvol.html
 @@ -0,0 +1,190 @@
@@ -568,7 +594,7 @@ index 0000000..c805d84
 +<header>
 +  <div>
 +    <h1>RVOL</h1>
-+    <div class="sub">Volume and traded value compared with a normal session <b>at the same time of day</b> (average of the last 20 sessions), then checked against price. F&amp;O stocks, NSE.</div>
++    <div class="sub">Volume and traded value compared with a normal session <b>at the same time of day</b> (average of the last 20 sessions), then checked against price. Nifty 500 stocks, NSE.</div>
 +  </div>
 +  <div class="sp"></div>
 +  <label class="minp">Min RVOL <input id="t" type="number" step="0.1" min="0.5" value="1.5">x</label>
@@ -653,7 +679,7 @@ index 0000000..c805d84
 +  $("bar").innerHTML = `<span><b>${graded}</b> graded of ${d.rows.length}</span><span>${d.live ? "Market open · minute " + Math.round(d.m) + " of 375" : "Market closed: showing the last session (" + esc(d.data_date) + ")"}</span><span>Nifty ${d.nifty == null ? "–" : sg(d.nifty) + "%"}</span><span>Updated ${when}</span>${h.done ? "" : `<span>Loading history ${h.n}/${h.total}…</span>`}<span>${d.n_log} day${d.n_log === 1 ? "" : "s"} logged</span>`;
 +  const notes = [];
 +  if (!h.done) notes.push(`<div class="note info">Building each stock's normal day from 5-minute history (${h.n} of ${h.total}). Numbers appear as soon as this finishes, usually within two minutes of the app starting.</div>`);
-+  if (d.expiry) notes.push('<div class="note">Monthly F&amp;O expiry day. Volume is distorted by positions being closed or rolled, so RVOL reads higher than usual.</div>');
++  if (d.expiry) notes.push('<div class="note">Monthly F&amp;O expiry day. Volume in F&amp;O stocks is distorted by positions being closed or rolled, so their RVOL reads higher than usual.</div>');
 +  if (d.err) notes.push(`<div class="note">${esc(d.err)}</div>`);
 +  $("notes").innerHTML = notes.join("");
 +}
