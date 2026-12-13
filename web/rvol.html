@@ -71,7 +71,7 @@ td small{display:block;color:var(--muted);font-size:10.5px;max-width:128px;overf
 <header>
   <div>
     <h1>RVOL</h1>
-    <div class="sub">Volume and traded value compared with a normal session <b>at the same time of day</b> (average of the last 20 sessions), then checked against price. F&amp;O stocks, NSE.</div>
+    <div class="sub">Volume and traded value compared with a normal session <b>at the same time of day</b> (average of the last 20 sessions), then checked against price. Nifty 500 stocks, NSE.</div>
   </div>
   <div class="sp"></div>
   <label class="minp">Min RVOL <input id="t" type="number" step="0.1" min="0.5" value="1.5">x</label>
@@ -156,7 +156,7 @@ function draw() {
   $("bar").innerHTML = `<span><b>${graded}</b> graded of ${d.rows.length}</span><span>${d.live ? "Market open · minute " + Math.round(d.m) + " of 375" : "Market closed: showing the last session (" + esc(d.data_date) + ")"}</span><span>Nifty ${d.nifty == null ? "–" : sg(d.nifty) + "%"}</span><span>Updated ${when}</span>${h.done ? "" : `<span>Loading history ${h.n}/${h.total}…</span>`}<span>${d.n_log} day${d.n_log === 1 ? "" : "s"} logged</span>`;
   const notes = [];
   if (!h.done) notes.push(`<div class="note info">Building each stock's normal day from 5-minute history (${h.n} of ${h.total}). Numbers appear as soon as this finishes, usually within two minutes of the app starting.</div>`);
-  if (d.expiry) notes.push('<div class="note">Monthly F&amp;O expiry day. Volume is distorted by positions being closed or rolled, so RVOL reads higher than usual.</div>');
+  if (d.expiry) notes.push('<div class="note">Monthly F&amp;O expiry day. Volume in F&amp;O stocks is distorted by positions being closed or rolled, so their RVOL reads higher than usual.</div>');
   if (d.err) notes.push(`<div class="note">${esc(d.err)}</div>`);
   $("notes").innerHTML = notes.join("");
 }

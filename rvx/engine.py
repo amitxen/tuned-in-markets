@@ -8,6 +8,7 @@ last 20 completed sessions. (A plain "today / full-day average" reads low in the
 """
 import bisect
 import csv
+import pickle
 import threading
 import time
 import urllib.parse
@@ -25,6 +26,7 @@ NSE = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionNam
 YH = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?interval=5m&range=1mo"
 LOG_T = 1.5                               # thresholds used for the score written to the snapshot log
 
+UNIVERSE = "NIFTY 500"                    # NSE index whose stocks are scored (one call returns all of them with volume and value)
 STATE = {"rows": [], "time": None, "m": None, "live": False, "nifty": None, "data_date": None, "expiry": False, "err": "",
          "hist": {"n": 0, "total": 0, "done": False}}
 HIST, BASE, RING, NAMES = {}, {}, {}, {}
@@ -52,16 +54,38 @@ def hist_one(sym):
 
 
 def load_hist(syms, log):
+    """Fetch each stock's 5-minute history once a day. Completed sessions do not change during the day, so they are cached on disk and a
+    restart later the same day reads them back instead of fetching ~500 stocks again."""
+    today = M.now_ist().date()
+    cache = DATA / f"hist-{today.isoformat()}.pkl"
     STATE["hist"] = {"n": 0, "total": len(syms), "done": False}
-    for i, s in enumerate(syms):
+    HIST.clear()                              # a new day: yesterday's in-memory copy is stale
+    try:
+        if cache.exists():
+            with open(cache, "rb") as fh:
+                HIST.update(pickle.load(fh))
+    except Exception:
+        pass
+    todo = [s for s in syms if s not in HIST]
+    STATE["hist"]["n"] = len(syms) - len(todo)
+    for i, s in enumerate(todo):
         try:
             HIST[s] = hist_one(s)
         except Exception:
             pass
-        STATE["hist"]["n"] = i + 1
+        STATE["hist"]["n"] += 1
         if i % 50 == 0:
-            log(f"rvx history {i}/{len(syms)}")
-        time.sleep(0.25)
+            log(f"rvx history {i}/{len(todo)}")
+        time.sleep(0.2)
+    if todo:
+        try:
+            DATA.mkdir(parents=True, exist_ok=True)
+            for old in DATA.glob("hist-*.pkl"):
+                old.unlink()
+            with open(cache, "wb") as fh:
+                pickle.dump({s: {d: v for d, v in days.items() if d < today} for s, days in HIST.items()}, fh)
+        except Exception:
+            pass
     STATE["hist"]["done"] = True
     BASE.clear()
 
@@ -121,8 +145,7 @@ def window_rvol(sym, pts, base, m, w=15):
 
 # ---------- NSE snapshot ----------
 def nse_rows():
-    q = urllib.parse.quote("SECURITIES IN F&O")
-    d = M.get_json(NSE + q)["data"]["data"]
+    d = M.get_json(NSE + urllib.parse.quote(UNIVERSE))["data"]["data"]
     rows = {r["symbol"]: r for r in d if r.get("series") == "EQ"}
     nifty = None
     try:
@@ -135,11 +158,14 @@ def nse_rows():
 
 def data_date_of(rows):
     ds = []
-    for r in list(rows.values())[:40]:
-        try:
-            ds.append(datetime.strptime(r["lastUpdateTime"][:11], "%d-%b-%Y").date())
-        except Exception:
-            pass
+    for r in list(rows.values())[:60]:
+        t = str(r.get("lastUpdateTime") or "")
+        for fmt, n in (("%Y-%m-%d", 10), ("%d-%b-%Y", 11)):     # NSE writes the date either way depending on the list
+            try:
+                ds.append(datetime.strptime(t[:n], fmt).date())
+                break
+            except Exception:
+                pass
     return max(set(ds), key=ds.count) if ds else M.now_ist().date()
 
 
