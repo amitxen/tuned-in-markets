@@ -58,7 +58,7 @@ html,body{margin:0;background:#edf0f3}
 <body>
 <!-- Each part keeps its own styles and code inside its own shadow root, so the two never clash
      and more parts can be added below the same way. -->
-<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
+<div id="mkt"><b>MARKET</b><button data-tab="smc">SMC</button><button data-tab="rvol">RVOL</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
 <div id="dm"><div class="box"><div class="hd"><b>Before you rely on anything here</b><button id="dx">Close</button></div><div class="bd">
 <div class="tl">Personal use only. Not financial advice. You are responsible for any trades you place.</div>
 <h5>Personal use only</h5>
@@ -82,6 +82,7 @@ html,body{margin:0;background:#edf0f3}
 <table id="dstat"><tr><td>Loading…</td><td></td></tr></table>
 </div></div></div>
 <div id="boot">Loading the dashboard…</div>
+<div id="pane-smc">
 <div class="section" id="smart-host"></div>
 <div class="divider"></div>
 <div class="section" id="sector-host"></div>
@@ -91,6 +92,9 @@ html,body{margin:0;background:#edf0f3}
 <div class="section" id="long-host"></div>
 <div class="divider"></div>
 <div class="section" id="lab-host"></div>
+</div>
+<!-- RVX: the RVOL tab. Delete this block, its script below and the rvol button above to remove it. -->
+<div id="pane-rvol" style="display:none"><div class="section" id="rvol-host"></div></div>
 <script>
 async function mount(hostId, url) {
   const html = await (await fetch(url, {cache: "no-store"})).text();
@@ -111,7 +115,24 @@ async function mount(hostId, url) {
   }});
   code.forEach(c => new Function("document", c)(scoped));
 }
-document.querySelectorAll("#mkt button").forEach(b => { b.classList.toggle("on", b.dataset.m === MK.id); b.onclick = () => b.dataset.m !== MK.id && setMarket(b.dataset.m); });
+// ---------- tabs: SMC is everything that was here before; RVOL is a separate page that loads only when opened ----------
+(() => {
+  let mounted = false;
+  const show = async t => {
+    if (t === "rvol" && !document.getElementById("pane-rvol")) t = "smc";
+    document.getElementById("pane-smc").style.display = t === "smc" ? "" : "none";
+    const rv = document.getElementById("pane-rvol");
+    if (rv) rv.style.display = t === "rvol" ? "" : "none";
+    document.querySelectorAll("#mkt button[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
+    try { localStorage.setItem("mlab.tab", t); } catch (e) {}
+    if (t === "rvol" && !mounted) { mounted = true; try { await mount("rvol-host", "/rvol.html"); } catch (e) { mounted = false; } }
+    if (t === "smc") window.dispatchEvent(new Event("resize"));
+    window.scrollTo(0, 0);
+  };
+  document.querySelectorAll("#mkt button[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab));
+  let t = "smc"; try { t = localStorage.getItem("mlab.tab") || "smc"; } catch (e) {}
+  show(t === "rvol" ? "rvol" : "smc");
+})();
 document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
 
 // ---------- notice, warm-up status ----------

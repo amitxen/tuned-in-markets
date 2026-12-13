@@ -38,6 +38,7 @@ import scan as SCAN
 from lt import screen as LTSC
 from lt import stock as LTS
 from lt import watch as LTW
+from rvx import engine as RVX                    # RVX: the RVOL tab (self-contained, see rvx/__init__.py)
 
 ROOT = Path(__file__).resolve().parent
 PORT = 8810
@@ -536,6 +537,8 @@ class Handler(SimpleHTTPRequestHandler):
             if u.path == "/api/scan":
                 mk = "IN"
                 return self.send_json(SCAN.view(mk, q.get("kind", "stocks"), float(q["min"]) if q.get("min") not in (None, "") else None, 25, q.get("q", "")))
+            if u.path.startswith("/api/rvx/"):       # RVX
+                return self.send_json(RVX.handle(u.path, q))
             # Smart Money
             if u.path == "/api/sm/live":
                 return self.send_json(F.snapshot(paths=q.get("paths", "1") == "1"))
@@ -656,6 +659,7 @@ def boot():
     threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
+    threading.Thread(target=RVX.run, kwargs={"log": log}, daemon=True).start()   # RVX
 
 
     def slow():
