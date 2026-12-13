@@ -1,0 +1,674 @@
+diff --git a/app.py b/app.py
+index 980c774..0cbc28c 100644
+--- a/app.py
++++ b/app.py
+@@ -38,6 +38,7 @@ import scan as SCAN
+ from lt import screen as LTSC
+ from lt import stock as LTS
+ from lt import watch as LTW
++from rvx import engine as RVX                    # RVX: the RVOL tab (self-contained, see rvx/__init__.py)
+ 
+ ROOT = Path(__file__).resolve().parent
+ PORT = 8810
+@@ -536,6 +537,8 @@ class Handler(SimpleHTTPRequestHandler):
+             if u.path == "/api/scan":
+                 mk = "IN"
+                 return self.send_json(SCAN.view(mk, q.get("kind", "stocks"), float(q["min"]) if q.get("min") not in (None, "") else None, 25, q.get("q", "")))
++            if u.path.startswith("/api/rvx/"):       # RVX
++                return self.send_json(RVX.handle(u.path, q))
+             # Smart Money
+             if u.path == "/api/sm/live":
+                 return self.send_json(F.snapshot(paths=q.get("paths", "1") == "1"))
+@@ -656,6 +659,7 @@ def boot():
+     threading.Thread(target=SCAN.run, kwargs={"log": log}, daemon=True).start()
+     threading.Thread(target=ALERTS.run, kwargs={"log": log}, daemon=True).start()
+     threading.Thread(target=LTW.run, kwargs={"log": log}, daemon=True).start()
++    threading.Thread(target=RVX.run, kwargs={"log": log}, daemon=True).start()   # RVX
+ 
+ 
+     def slow():
+diff --git a/rvx/__init__.py b/rvx/__init__.py
+new file mode 100644
+index 0000000..43a5e5f
+--- /dev/null
++++ b/rvx/__init__.py
+@@ -0,0 +1,5 @@
++"""RVX: the RVOL tab. A self-contained add-on.
++
++Nothing else in the app imports this package except three marked lines in app.py and the RVOL tab block in web/index.html.
++To remove it: delete the rvx/ folder, web/rvol.html and those marked lines (they are all tagged "RVX"). The Smart Money (SMC) tab does not depend on it.
++"""
+diff --git a/rvx/engine.py b/rvx/engine.py
+new file mode 100644
+index 0000000..170229d
+--- /dev/null
++++ b/rvx/engine.py
+@@ -0,0 +1,319 @@
++"""RVX engine: time-adjusted RVOL, traded-value RVOL, price confirmation, and a snapshot log to measure what works.
++
++Self-contained: it reads NSE (one call a minute while the market is open) and Yahoo 5-minute history (once a day). It does not use
++the Smart Money tape's state, so the SMC tab and this tab can be installed or removed independently.
++
++Time-adjusted RVOL: today's cumulative volume right now, divided by the average cumulative volume at the same minute of the
++last 20 completed sessions. (A plain "today / full-day average" reads low in the morning and high at the close.)
++"""
++import bisect
++import csv
++import threading
++import time
++import urllib.parse
++from datetime import datetime, timedelta, timezone
++
++import numpy as np
++import pandas as pd
++
++from sm import market as M
++
++BK, NB, SESS = 5, 75, 375                 # 5-minute buckets, 75 of them, 375 minutes from 09:15 to 15:30
++DAYS, MIN_DAYS = 20, 8                    # sessions averaged, and the fewest we accept
++DATA = M.DATA / "rvx"
++NSE = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol="
++YH = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?interval=5m&range=1mo"
++LOG_T = 1.5                               # thresholds used for the score written to the snapshot log
++
++STATE = {"rows": [], "time": None, "m": None, "live": False, "nifty": None, "data_date": None, "expiry": False, "err": "",
++         "hist": {"n": 0, "total": 0, "done": False}}
++HIST, BASE, RING, NAMES = {}, {}, {}, {}
++LOCK = threading.Lock()
++
++
++# ---------- history: what a normal session looks like for each stock ----------
++def hist_one(sym):
++    d = M.get_json(YH.format(urllib.parse.quote(sym)), 25)["chart"]["result"][0]
++    o = d["indicators"]["quote"][0]
++    df = pd.DataFrame({k: o[k] for k in ("high", "low", "close", "volume")}, index=pd.to_datetime(d["timestamp"], unit="s", utc=True)).dropna(subset=["close"])
++    lt = df.index.tz_convert(M.IST)
++    df["b"] = ((lt.hour - 9) * 60 + lt.minute - 15) // BK
++    df["d"] = lt.date
++    df = df[(df["b"] >= 0) & (df["b"] < NB)]
++    out = {}
++    for day, g in df.groupby("d"):
++        vol, val = np.zeros(NB), np.zeros(NB)
++        v = g["volume"].fillna(0).values.astype(float)
++        np.add.at(vol, g["b"].values.astype(int), v)
++        np.add.at(val, g["b"].values.astype(int), v * (g["high"] + g["low"] + g["close"]).values / 3)
++        out[day] = {"vol": vol, "val": val, "hi": float(g["high"].max()), "lo": float(g["low"].min()), "cl": float(g["close"].iloc[-1]),
++                    "full": int(g["b"].max()) >= NB - 4 and float(vol.sum()) > 0}
++    return out
++
++
++def load_hist(syms, log):
++    STATE["hist"] = {"n": 0, "total": len(syms), "done": False}
++    for i, s in enumerate(syms):
++        try:
++            HIST[s] = hist_one(s)
++        except Exception:
++            pass
++        STATE["hist"]["n"] = i + 1
++        if i % 50 == 0:
++            log(f"rvx history {i}/{len(syms)}")
++        time.sleep(0.25)
++    STATE["hist"]["done"] = True
++    BASE.clear()
++
++
++def base_for(sym, data_date):
++    """Average cumulative volume and value by 5-minute bucket over the sessions before `data_date`, plus a few daily facts."""
++    b = BASE.get(sym)
++    if b and b["d"] == data_date:
++        return b
++    days = [d for d in sorted(HIST.get(sym, {})) if d < data_date and HIST[sym][d]["full"]][-DAYS:]
++    if len(days) < MIN_DAYS:
++        return None
++    cv = np.mean([np.cumsum(HIST[sym][d]["vol"]) for d in days], axis=0)
++    cval = np.mean([np.cumsum(HIST[sym][d]["val"]) for d in days], axis=0)
++    rng = np.mean([(HIST[sym][d]["hi"] - HIST[sym][d]["lo"]) / HIST[sym][d]["cl"] * 100 for d in days])
++    b = {"d": data_date, "cv": cv, "cval": cval, "rng": float(rng), "avg_val_cr": float(cval[-1] / 1e7), "n": len(days)}
++    BASE[sym] = b
++    return b
++
++
++def exp_at(cum, m):
++    """Expected cumulative amount at `m` minutes after 09:15 (linear inside a bucket)."""
++    if m <= 0:
++        return 0.0
++    if m >= SESS:
++        return float(cum[-1])
++    p = m / BK
++    i = int(p)
++    lo = float(cum[i - 1]) if i > 0 else 0.0
++    return lo + (p - i) * (float(cum[i]) - lo)
++
++
++# ---------- today's own tape: cumulative volume seen at each minute, for the "last 15 minutes" check ----------
++def ring_at(pts, m, k):
++    """Cumulative volume (k=1) or value (k=2) at minute m from the points we recorded; None if m is before the first point."""
++    if not pts:
++        return None
++    xs = [p[0] for p in pts]
++    if m < xs[0] - 0.01:
++        return None
++    if m >= xs[-1]:
++        return pts[-1][k]
++    j = bisect.bisect_right(xs, m)
++    (m0, a0, b0), (m1, a1, b1) = pts[j - 1], pts[j]
++    f = (m - m0) / (m1 - m0) if m1 > m0 else 0
++    return (a0 + f * (a1 - a0)) if k == 1 else (b0 + f * (b1 - b0))
++
++
++def window_rvol(sym, pts, base, m, w=15):
++    """Volume traded in the last `w` minutes against the usual volume in that same stretch of the day."""
++    a, b = ring_at(pts, m, 1), ring_at(pts, m - w, 1)
++    if a is None or b is None:
++        return None
++    exp = exp_at(base["cv"], m) - exp_at(base["cv"], m - w)
++    return round((a - b) / exp, 2) if exp > 0 else None
++
++
++# ---------- NSE snapshot ----------
++def nse_rows():
++    q = urllib.parse.quote("SECURITIES IN F&O")
++    d = M.get_json(NSE + q)["data"]["data"]
++    rows = {r["symbol"]: r for r in d if r.get("series") == "EQ"}
++    nifty = None
++    try:
++        n = M.get_json(NSE + urllib.parse.quote("NIFTY 50"))["data"]["data"]
++        nifty = next((r.get("pChange") for r in n if r.get("symbol") == "NIFTY 50"), None)
++    except Exception:
++        pass
++    return rows, nifty
++
++
++def data_date_of(rows):
++    ds = []
++    for r in list(rows.values())[:40]:
++        try:
++            ds.append(datetime.strptime(r["lastUpdateTime"][:11], "%d-%b-%Y").date())
++        except Exception:
++            pass
++    return max(set(ds), key=ds.count) if ds else M.now_ist().date()
++
++
++def is_expiry(day):
++    """Monthly F&O expiry: the last Tuesday of the month (the previous trading day if that is a holiday)."""
++    hol = M.holidays()
++    for k in range(0, 8):
++        x = day + timedelta(days=k)
++        if x.weekday() == 1 and (x + timedelta(days=7)).month != x.month:
++            e = x
++            while not M.is_trading_day(e, hol):
++                e -= timedelta(days=1)
++            return e == day
++    return False
++
++
++def fnum(x, d=2):
++    return None if x is None or x != x else round(float(x), d)
++
++
++def row_for(sym, r, base, m, nifty):
++    vol, val = r.get("totalTradedVolume") or 0, r.get("totalTradedValue") or 0
++    ltp, prev, op, hi, lo = r.get("lastPrice"), r.get("previousClose"), r.get("open"), r.get("dayHigh"), r.get("dayLow")
++    if not (ltp and prev and vol):
++        return None
++    ev, ex = exp_at(base["cv"], m), exp_at(base["cval"], m)
++    ok = m >= 3 and ev > 0
++    vwap = val / vol if val and vol else None
++    pct = r.get("pChange") if r.get("pChange") is not None else (ltp / prev - 1) * 100
++    fo = (ltp / op - 1) * 100 if op else None
++    pts = RING.get(sym, [])
++    row = {"sym": sym, "name": NAMES.get(sym, sym), "ltp": fnum(ltp), "pct": fnum(pct), "from_open": fnum(fo), "gap": fnum((op / prev - 1) * 100) if op else None,
++           "rvol": fnum(vol / ev) if ok else None, "vrvol": fnum(val / ex) if ok and ex > 0 else None,
++           "r15": window_rvol(sym, pts, base, m, 15) if m >= 15 else None,
++           "r15p": None, "vol": int(vol), "val_cr": fnum(val / 1e7, 1), "avg_val_cr": fnum(base["avg_val_cr"], 1),
++           "vwap_pos": fnum((ltp / vwap - 1) * 100) if vwap else None,
++           "pos": fnum((ltp - lo) / (hi - lo)) if hi and lo and hi > lo else None,
++           "disp": fnum(fo / base["rng"]) if fo is not None and base["rng"] else None,
++           "rng_x": fnum((hi - lo) / prev * 100 / base["rng"]) if hi and lo and base["rng"] else None,
++           "rs": fnum(pct - nifty) if nifty is not None else None, "days": base["n"]}
++    if m >= 30 and pts:
++        a, b = ring_at(pts, m - 15, 1), ring_at(pts, m - 30, 1)
++        exp = exp_at(base["cv"], m - 15) - exp_at(base["cv"], m - 30)
++        if a is not None and b is not None and exp > 0:
++            row["r15p"] = round((a - b) / exp, 2)
++    return row
++
++
++def grade(row, t, floor, m):
++    """Seven yes/no checks. Volume and value are the first two; the other five ask whether price agrees with the volume."""
++    side = 1 if (row["pct"] or 0) >= 0 else -1
++    g = lambda k: row.get(k)
++    chk = [
++        g("rvol") is not None and g("rvol") >= t,                                            # volume is unusual for this time of day
++        g("vrvol") is not None and g("vrvol") >= t,                                          # so is the rupee value traded
++        g("vwap_pos") is not None and side * g("vwap_pos") > 0,                              # price on the right side of VWAP
++        g("from_open") is not None and g("disp") is not None and side * g("from_open") > 0 and abs(g("disp")) >= 0.5,   # a real move from the open
++        g("pos") is not None and (g("pos") >= 0.7 if side > 0 else g("pos") <= 0.3),         # closing toward the high (or low)
++        g("rs") is not None and side * g("rs") >= 0.3,                                       # beating (or lagging) Nifty
++        g("r15") is not None and g("r15") >= t and (g("r15p") is None or g("r15p") >= 1.0),  # still going: last 15 minutes busy too
++    ]
++    n = sum(chk)
++    flags = []
++    if m < 15:
++        flags.append("EARLY")
++    if 345 <= m < SESS:
++        flags.append("LATE")
++    liquid = (g("avg_val_cr") or 0) >= floor
++    if not liquid:
++        flags.append("THIN")
++    gr = "" if flags and ("EARLY" in flags or "THIN" in flags) else "A" if n >= 6 else "B" if n == 5 else "C" if n == 4 else ""
++    return {"side": "bull" if side > 0 else "bear", "checks": [int(c) for c in chk], "score": n, "grade": gr, "flags": flags}
++
++
++# ---------- the loop ----------
++def minute_float():
++    t = M.now_ist()
++    return t.hour * 60 + t.minute + t.second / 60 - 555
++
++
++def cycle(log):
++    rows, nifty = nse_rows()
++    D = data_date_of(rows)
++    live = M.is_open()
++    m = min(SESS, max(0.0, minute_float())) if live else float(SESS)
++    for s, r in rows.items():
++        NAMES.setdefault(s, (r.get("companyName") or s).title())
++    out = []
++    for s, r in rows.items():
++        base = base_for(s, D)
++        if not base:
++            continue
++        row = row_for(s, r, base, m, nifty)
++        if row:
++            out.append(row)
++    if live:
++        for row in out:                     # remember today's cumulative volume so the next minutes can look back 15 and 30 minutes
++            pts = RING.setdefault(row["sym"], [])
++            if not pts or m > pts[-1][0] + 0.2:
++                pts.append((m, float(row["vol"]), float(row["val_cr"] or 0) * 1e7))
++        write_log(out, m)
++    with LOCK:
++        STATE.update(rows=out, time=datetime.now(timezone.utc).isoformat(timespec="seconds"), m=round(m, 1), live=live, nifty=nifty, data_date=D.isoformat(),
++                     expiry=is_expiry(D), err="")
++    return len(out)
++
++
++def write_log(rows, m):
++    """One line per stock per minute while the market is open. rvx.study reads these to measure what actually worked."""
++    DATA.mkdir(parents=True, exist_ok=True)
++    f = DATA / f"rvx-{M.now_ist().date().isoformat()}.csv"
++    new = not f.exists()
++    ts = M.now_ist().strftime("%H:%M:%S")
++    with open(f, "a", newline="") as fh:
++        w = csv.writer(fh)
++        if new:
++            w.writerow(["t", "m", "sym", "ltp", "vol", "val", "rvol", "vrvol", "r15", "vwap_pos", "pct", "from_open", "rs", "score"])
++        for r in rows:
++            sc = grade(r, LOG_T, 0, m)["score"]
++            w.writerow([ts, round(m, 2), r["sym"], r["ltp"], r["vol"], int((r["val_cr"] or 0) * 1e7), r["rvol"], r["vrvol"], r["r15"], r["vwap_pos"], r["pct"],
++                        r["from_open"], r["rs"], sc])
++
++
++def reload_ring():
++    """After a restart, read today's own log back so the 15-minute checks work straight away."""
++    f = DATA / f"rvx-{M.now_ist().date().isoformat()}.csv"
++    if not f.exists():
++        return
++    try:
++        df = pd.read_csv(f, usecols=["m", "sym", "vol", "val"])
++        for s, g in df.groupby("sym"):
++            RING[s] = [(float(a), float(b), float(c)) for a, b, c in g.sort_values("m")[["m", "vol", "val"]].values]
++    except Exception:
++        pass
++
++
++def run(log=print):
++    time.sleep(25)                           # let the main tape and the daily levels start first: they share Yahoo's request lanes
++    reload_ring()
++    loaded_day, last = None, 0
++    while True:
++        try:
++            today = M.now_ist().date()
++            if loaded_day != today:
++                rows, _ = nse_rows()
++                log(f"rvx: {len(rows)} stocks; loading 5-minute history")
++                load_hist(list(rows), log)
++                loaded_day = today
++                last = 0
++            live = M.is_open()
++            if time.time() - last >= (60 if live else 900):
++                n = cycle(log)
++                last = time.time()
++                if STATE["hist"]["done"] and not STATE.get("logged_once"):
++                    STATE["logged_once"] = True
++                    log(f"rvx: {n} stocks scored")
++        except Exception as e:
++            STATE["err"] = str(e)[:80]
++            log(f"rvx: {e}")
++            time.sleep(30)
++        time.sleep(5)
++
++
++# ---------- API ----------
++def handle(path, q):
++    if path == "/api/rvx/study":
++        from . import study
++        return study.run()
++    t = float(q.get("t") or 1.5)
++    floor = float(q.get("floor") or 30)
++    with LOCK:
++        rows, meta = list(STATE["rows"]), {k: v for k, v in STATE.items() if k not in ("rows",)}
++    m = meta["m"] if meta["m"] is not None else SESS
++    out = []
++    for r in rows:
++        out.append({**r, **grade(r, t, floor, m)})
++    return {**meta, "rows": out, "t": t, "floor": floor, "n_log": len(list(DATA.glob("rvx-*.csv"))) if DATA.exists() else 0}
+diff --git a/rvx/study.py b/rvx/study.py
+new file mode 100644
+index 0000000..b4750f8
+--- /dev/null
++++ b/rvx/study.py
+@@ -0,0 +1,63 @@
++"""RVX study: what did stocks do after the signal? Reads the minute log written by rvx.engine and groups forward returns by RVOL band.
++
++Direction is the stock's own side (up on the day = long, down = short), so a positive number means the move continued.
++Rows are sampled once per 15 minutes per stock so overlapping minutes are not counted as separate evidence.
++"""
++import numpy as np
++import pandas as pd
++
++from . import engine
++
++BANDS = [0, 1, 1.5, 2, 3, 1e9]
++LABELS = ["under 1x", "1 to 1.5x", "1.5 to 2x", "2 to 3x", "3x and up"]
++HOURS = (15, 30, 60)
++CACHE = {"key": None, "out": None}
++
++
++def run():
++    files = sorted(engine.DATA.glob("rvx-*.csv")) if engine.DATA.exists() else []
++    key = tuple((f.name, f.stat().st_size) for f in files)
++    if CACHE["key"] == key and CACHE["out"]:
++        return CACHE["out"]
++    out = build(files)
++    CACHE.update(key=key, out=out)
++    return out
++
++
++def build(files):
++    if not files:
++        return {"days": 0, "rows": [], "note": "No snapshots yet. They are written every minute while the market is open."}
++    parts = []
++    for f in files:
++        d = pd.read_csv(f)
++        d["day"] = f.stem.replace("rvx-", "")
++        parts.append(d)
++    df = pd.concat(parts, ignore_index=True)
++    df = df[(df["ltp"] > 0) & df["rvol"].notna()].copy()
++    df["side"] = np.where(df["pct"] >= 0, 1, -1)
++    lookup = df[["day", "sym", "m", "ltp"]].rename(columns={"m": "mf", "ltp": "lf"}).sort_values("mf")
++    base = df[df["m"] >= 15].copy()
++    base["bin"] = (base["m"] // 15).astype(int)
++    base = base.drop_duplicates(["day", "sym", "bin"])
++    res = base
++    for h in HOURS:
++        left = base[["day", "sym", "m", "ltp", "side"]].copy()
++        left["mt"] = left["m"] + h
++        left = left[left["mt"] <= 376].sort_values("mt")
++        mg = pd.merge_asof(left, lookup, left_on="mt", right_on="mf", by=["day", "sym"], direction="forward", tolerance=3)
++        mg[f"f{h}"] = mg["side"] * (mg["lf"] / mg["ltp"] - 1) * 100
++        res = res.merge(mg[["day", "sym", "m", f"f{h}"]], on=["day", "sym", "m"], how="left")
++    res["band"] = pd.cut(res["rvol"], BANDS, labels=LABELS, right=False)
++    rows = []
++    for name, sub in (("all signals", res), ("score 5 or more of 7", res[res["score"] >= 5])):
++        for lab in LABELS:
++            g = sub[sub["band"] == lab]
++            row = {"group": name, "band": lab, "n": int(len(g))}
++            for h in HOURS:
++                x = g[f"f{h}"].dropna()
++                row[f"m{h}"] = round(float(x.mean()), 3) if len(x) else None
++                row[f"h{h}"] = round(float((x > 0).mean() * 100), 1) if len(x) else None
++                row[f"n{h}"] = int(len(x))
++            rows.append(row)
++    return {"days": int(df["day"].nunique()), "samples": int(len(base)), "rows": rows,
++            "note": "Mean return after the signal in the stock's own direction (percent), and the share of cases where it continued. Small samples mean nothing: wait for weeks of data."}
+diff --git a/web/index.html b/web/index.html
+index 5321b19..6278196 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -58,7 +58,7 @@ html,body{margin:0;background:#edf0f3}
+ <body>
+ <!-- Each part keeps its own styles and code inside its own shadow root, so the two never clash
+      and more parts can be added below the same way. -->
+-<div id="mkt"><b>MARKET</b><button data-m="IN">India</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
++<div id="mkt"><b>MARKET</b><button data-tab="smc">SMC</button><button data-tab="rvol">RVOL</button><span class="sp"></span><button id="disc" title="Read the full notice">Personal use only. Not financial advice. You are responsible for any trades you place.</button><span id="warm"></span><span class="sp"></span><span id="mktnote"></span><button id="bell">Alerts<span id="bn"></span></button><div id="alp"><h4><span>ALERTS · what changed on the tape</span><button id="alnotif">Desktop notifications</button></h4><div id="alist"><div class="none">Nothing yet. Alerts appear while the market is open.</div></div></div></div>
+ <div id="dm"><div class="box"><div class="hd"><b>Before you rely on anything here</b><button id="dx">Close</button></div><div class="bd">
+ <div class="tl">Personal use only. Not financial advice. You are responsible for any trades you place.</div>
+ <h5>Personal use only</h5>
+@@ -82,6 +82,7 @@ html,body{margin:0;background:#edf0f3}
+ <table id="dstat"><tr><td>Loading…</td><td></td></tr></table>
+ </div></div></div>
+ <div id="boot">Loading the dashboard…</div>
++<div id="pane-smc">
+ <div class="section" id="smart-host"></div>
+ <div class="divider"></div>
+ <div class="section" id="sector-host"></div>
+@@ -91,6 +92,9 @@ html,body{margin:0;background:#edf0f3}
+ <div class="section" id="long-host"></div>
+ <div class="divider"></div>
+ <div class="section" id="lab-host"></div>
++</div>
++<!-- RVX: the RVOL tab. Delete this block, its script below and the rvol button above to remove it. -->
++<div id="pane-rvol" style="display:none"><div class="section" id="rvol-host"></div></div>
+ <script>
+ async function mount(hostId, url) {
+   const html = await (await fetch(url, {cache: "no-store"})).text();
+@@ -111,7 +115,24 @@ async function mount(hostId, url) {
+   }});
+   code.forEach(c => new Function("document", c)(scoped));
+ }
+-document.querySelectorAll("#mkt button").forEach(b => { b.classList.toggle("on", b.dataset.m === MK.id); b.onclick = () => b.dataset.m !== MK.id && setMarket(b.dataset.m); });
++// ---------- tabs: SMC is everything that was here before; RVOL is a separate page that loads only when opened ----------
++(() => {
++  let mounted = false;
++  const show = async t => {
++    if (t === "rvol" && !document.getElementById("pane-rvol")) t = "smc";
++    document.getElementById("pane-smc").style.display = t === "smc" ? "" : "none";
++    const rv = document.getElementById("pane-rvol");
++    if (rv) rv.style.display = t === "rvol" ? "" : "none";
++    document.querySelectorAll("#mkt button[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
++    try { localStorage.setItem("mlab.tab", t); } catch (e) {}
++    if (t === "rvol" && !mounted) { mounted = true; try { await mount("rvol-host", "/rvol.html"); } catch (e) { mounted = false; } }
++    if (t === "smc") window.dispatchEvent(new Event("resize"));
++    window.scrollTo(0, 0);
++  };
++  document.querySelectorAll("#mkt button[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab));
++  let t = "smc"; try { t = localStorage.getItem("mlab.tab") || "smc"; } catch (e) {}
++  show(t === "rvol" ? "rvol" : "smc");
++})();
+ document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
+ 
+ // ---------- notice, warm-up status ----------
+diff --git a/web/rvol.html b/web/rvol.html
+new file mode 100644
+index 0000000..11728bc
+--- /dev/null
++++ b/web/rvol.html
+@@ -0,0 +1,177 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>RVOL</title>
++<style>
++:root{--bg:#eef1f5;--card:#fff;--ink:#121826;--ink2:#2b3445;--muted:#6b7487;--line:#e1e5ec;--up:#22a05a;--upbg:#e8f6ee;--down:#dc3f54;--downbg:#fdecef;--blue:#2563eb;--amber:#b45309}
++*{box-sizing:border-box}
++html,body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 Inter,system-ui,sans-serif}
++.mono{font-family:"JetBrains Mono",monospace}
++.up{color:var(--up)}.down{color:var(--down)}.muted{color:var(--muted)}
++header{display:flex;align-items:flex-start;gap:12px;padding:16px 22px 8px;flex-wrap:wrap}
++header h1{margin:0;font-size:21px;font-weight:700;letter-spacing:-.2px}
++header .sub{color:var(--muted);font-size:12.5px;margin-top:2px;max-width:760px}
++.sp{flex:1}
++.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
++.seg button{border:0;background:none;padding:6px 12px;font:600 12px Inter;color:var(--ink2);cursor:pointer}
++.seg button.on{background:#e6edf8;color:var(--blue)}.seg button:hover{background:#f3f6fa}
++.minp{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:8px;padding:0 10px;font-size:12px;color:var(--muted)}
++.minp input{width:54px;border:0;outline:0;font:600 12px Inter;padding:6px 0;color:var(--ink)}
++.search input{width:170px;border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:13px Inter;background:#fff}
++.search input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(37,99,235,.12);outline:0}
++.wrap{padding:0 22px 22px}
++.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:0;overflow:auto}
++.bar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;padding:0 22px 10px;font-size:12px;color:var(--muted)}
++.bar b{color:var(--ink2)}
++.note{margin:0 22px 10px;padding:9px 13px;border-radius:10px;font-size:12.5px;background:#fff8e6;border:1px solid #f1d98a;color:#6a4b00}
++.note.info{background:#eef3fb;border-color:#cfdcf2;color:#2b3f66}
++table{border-collapse:collapse;width:100%;min-width:1060px}
++th{position:sticky;top:0;background:#f7f9fc;text-align:right;font:700 10.5px Inter;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);padding:9px 10px;border-bottom:1px solid var(--line);cursor:pointer;white-space:nowrap}
++th:first-child,td:first-child{text-align:left;padding-left:16px}
++th.l,td.l{text-align:left}
++th:hover{color:var(--ink)}th.on{color:var(--blue)}
++td{padding:7px 10px;border-bottom:1px solid #f0f2f6;text-align:right;white-space:nowrap}
++tr.row{cursor:pointer}tr.row:hover{background:#f6f8fb}
++td b{font-weight:700}
++td small{display:block;color:var(--muted);font-size:10.5px;max-width:170px;overflow:hidden;text-overflow:ellipsis}
++.g{display:inline-block;min-width:24px;text-align:center;border-radius:6px;padding:1px 7px;font:800 11px Inter}
++.gA{background:#ffd43b;color:#141a26}.gB{background:#d7ecff;color:#0f4c8a}.gC{background:#eef1f5;color:#44506a}
++.fl{display:inline-block;font:700 9px Inter;letter-spacing:.4px;border-radius:4px;padding:1px 5px;margin-left:5px;background:#eef1f5;color:#6b7487;vertical-align:1px}
++.fl.w{background:#fff1e0;color:#9a4b00}
++.ck{display:inline-flex;gap:2px;vertical-align:middle}
++.ck i{width:9px;height:9px;border-radius:2px;background:#e3e7ee}
++.ck i.y{background:var(--up)}
++.hot{color:var(--amber);font-weight:800}
++.pos{display:inline-block;width:46px;height:6px;border-radius:3px;background:#e3e7ee;position:relative;vertical-align:middle}
++.pos i{position:absolute;top:-2px;width:3px;height:10px;border-radius:2px;background:#141a26}
++.empty{padding:34px 22px;text-align:center;color:var(--muted)}
++.study{margin:14px 22px 0}
++.study h3{margin:0 0 4px;font-size:14px}
++.study p{margin:2px 0 8px;color:var(--muted);font-size:12px;max-width:820px}
++.study button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 12px;font:600 12px Inter;cursor:pointer}
++.study table{min-width:0;margin-top:8px}
++.study .card{margin-top:6px}
++.how{margin:10px 22px 0;color:var(--muted);font-size:12px;max-width:900px}
++.how b{color:var(--ink2)}
++</style>
++</head>
++<body>
++<div id="wrap">
++<header>
++  <div>
++    <h1>RVOL</h1>
++    <div class="sub">Volume and traded value compared with a normal session <b>at the same time of day</b> (average of the last 20 sessions), then checked against price. F&amp;O stocks, NSE.</div>
++  </div>
++  <div class="sp"></div>
++  <label class="minp">Min RVOL <input id="t" type="number" step="0.1" min="0.5" value="1.5">x</label>
++  <label class="minp" title="Stocks whose 20-day average daily traded value is below this are marked THIN and never graded">Liquidity floor ₹<input id="floor" type="number" step="5" min="0" value="30">cr</label>
++  <div class="seg" id="side"><button data-v="all" class="on">All</button><button data-v="bull">Up</button><button data-v="bear">Down</button></div>
++  <div class="seg" id="gr"><button data-v="all">Everything</button><button data-v="C" class="on">C+</button><button data-v="B">B+</button><button data-v="A">A</button></div>
++  <div class="search"><input id="q" placeholder="Filter by symbol"></div>
++</header>
++<div class="bar" id="bar"><span>Loading…</span></div>
++<div id="notes"></div>
++<div class="wrap"><div class="card"><table id="tbl"></table></div></div>
++<div class="how">
++  <b>How the grade works.</b> Seven yes/no checks: ① RVOL at or above the minimum ② value RVOL at or above the minimum ③ price on the right side of VWAP ④ moved at least half a normal daily range from the open ⑤ sitting in the top 30% of the day's range (bottom 30% for a fall) ⑥ beating Nifty by 0.3% or more (or lagging it, for a fall) ⑦ the last 15 minutes are also busy. 6 or 7 = A, 5 = B, 4 = C. Nothing is graded in the first 15 minutes or for THIN stocks. These are filters for your own review, not predictions or advice. Use the study below to see what actually worked.
++</div>
++<div class="study">
++  <h3>What worked? Measured from your own snapshots</h3>
++  <p>Every minute the market is open, each stock's numbers are saved to <span class="mono">data/rvx/</span>. After a few weeks this table shows what stocks did 15, 30 and 60 minutes after each RVOL band, in their own direction. Judge your thresholds by this, not by the grade.</p>
++  <button id="sbtn">Show study</button>
++  <div id="sout"></div>
++</div>
++<div style="height:26px"></div>
++</div>
++<script>
++const $ = id => document.getElementById(id);
++const S = {t: 1.5, floor: 30, side: "all", gr: "C", q: "", sort: "score", dir: -1, data: null};
++try { Object.assign(S, JSON.parse(localStorage.getItem("rvx.ui") || "{}")); } catch (e) {}
++const save = () => { try { localStorage.setItem("rvx.ui", JSON.stringify({t: S.t, floor: S.floor, side: S.side, gr: S.gr})); } catch (e) {} };
++const esc = x => String(x ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
++const f = (v, d = 2) => v == null ? "–" : Number(v).toLocaleString("en-IN", {minimumFractionDigits: d, maximumFractionDigits: d});
++const sg = v => v == null ? "–" : (v > 0 ? "+" : "") + f(v);
++const cls = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
++const CK = ["RVOL at or above the minimum", "Value RVOL at or above the minimum", "Price on the right side of VWAP", "Moved at least half a normal daily range from the open", "Near the high (or low) of the day's range", "Beating (or lagging) Nifty by 0.3% or more", "Last 15 minutes also busy"];
++const RANK = {A: 3, B: 2, C: 1, "": 0};
++
++const COLS = [
++  ["sym", "Stock", 1], ["grade", "Grade", 1], ["score", "Checks", 0], ["ltp", "LTP", 0], ["pct", "Chg %", 0], ["rvol", "RVOL", 0], ["vrvol", "Value", 0],
++  ["r15", "Last 15m", 0], ["vwap_pos", "vs VWAP", 0], ["pos", "Range", 0], ["rs", "vs Nifty", 0], ["avg_val_cr", "Avg ₹ cr/day", 0]
++];
++const TIPS = {rvol: "Volume so far today ÷ average volume at this time of day over the last 20 sessions", vrvol: "Same, for rupees traded", r15: "Volume in the last 15 minutes ÷ usual for those 15 minutes", vwap_pos: "Price against today's VWAP (value ÷ volume)", pos: "Where price sits between the day's low (left) and high (right)", rs: "Day change minus Nifty's day change", avg_val_cr: "Average daily traded value over the last 20 sessions"};
++
++function visible() {
++  const d = S.data; if (!d) return [];
++  const q = S.q.trim().toUpperCase();
++  return d.rows.filter(r => (S.side === "all" || r.side === S.side) && (!q || r.sym.includes(q)) && (S.gr === "all" || RANK[r.grade] >= RANK[S.gr]));
++}
++function cmp(a, b) {
++  const k = S.sort, dir = S.dir;
++  let x = a[k], y = b[k];
++  if (k === "grade") { x = RANK[a.grade]; y = RANK[b.grade]; }
++  if (k === "sym") return dir * a.sym.localeCompare(b.sym);
++  if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
++  if (x !== y) return dir * (x < y ? -1 : 1);
++  return (b.rvol || 0) - (a.rvol || 0);
++}
++function draw() {
++  const d = S.data; if (!d) return;
++  const rows = visible().sort(cmp);
++  const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
++  const body = rows.slice(0, 120).map(r => {
++    const hot = v => v != null && v >= S.t ? "hot" : "";
++    return `<tr class="row" data-s="${esc(r.sym)}"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}<small>${esc(r.name)}</small></td>
++<td class="l">${r.grade ? `<span class="g g${r.grade}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
++<td><span class="ck" title="${r.score} of 7">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc(CK[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
++<td class="mono">${f(r.ltp)}</td><td class="mono ${cls(r.pct)}">${sg(r.pct)}</td>
++<td class="mono ${hot(r.rvol)}">${r.rvol == null ? "–" : f(r.rvol) + "x"}</td><td class="mono ${hot(r.vrvol)}">${r.vrvol == null ? "–" : f(r.vrvol) + "x"}</td>
++<td class="mono ${hot(r.r15)}">${r.r15 == null ? "–" : f(r.r15) + "x"}</td>
++<td class="mono ${cls(r.vwap_pos)}">${sg(r.vwap_pos)}</td>
++<td><span class="pos">${r.pos == null ? "" : `<i style="left:${Math.round(r.pos * 43)}px"></i>`}</span></td>
++<td class="mono ${cls(r.rs)}">${sg(r.rs)}</td><td class="mono muted">${f(r.avg_val_cr, 0)}</td></tr>`;
++  }).join("");
++  $("tbl").innerHTML = `<thead><tr>${th}</tr></thead><tbody>${body}</tbody>`;
++  if (!rows.length) $("tbl").innerHTML += `<tbody><tr><td colspan="12" class="empty">${d.rows.length ? (S.gr !== "all" && d.m < 15 && d.live ? "Nothing is graded in the first 15 minutes. Pick Everything to see the raw numbers." : "No stock passes this filter right now. Try Everything, or lower the minimum RVOL.") : "Waiting for the first numbers."}</td></tr></tbody>`;
++  $("tbl").querySelectorAll("th").forEach(h => h.onclick = () => { const k = h.dataset.k; S.dir = S.sort === k ? -S.dir : (k === "sym" ? 1 : -1); S.sort = k; draw(); });
++  $("tbl").querySelectorAll("tr.row").forEach(tr => tr.onclick = () => window.openChart && window.openChart(tr.dataset.s));
++  const graded = d.rows.filter(r => r.grade).length;
++  const when = d.time ? new Date(d.time).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata"}) + " IST" : "–";
++  const h = d.hist || {};
++  $("bar").innerHTML = `<span><b>${rows.length}</b> shown · <b>${graded}</b> graded of ${d.rows.length}</span><span>${d.live ? "Market open · minute " + Math.round(d.m) + " of 375" : "Market closed: showing the last session (" + esc(d.data_date) + ")"}</span><span>Nifty ${d.nifty == null ? "–" : sg(d.nifty) + "%"}</span><span>Updated ${when}</span>${h.done ? "" : `<span>Loading history ${h.n}/${h.total}…</span>`}<span>${d.n_log} day${d.n_log === 1 ? "" : "s"} logged</span>`;
++  const notes = [];
++  if (!h.done) notes.push(`<div class="note info">Building each stock's normal day from 5-minute history (${h.n} of ${h.total}). Numbers appear as soon as this finishes, usually within two minutes of the app starting.</div>`);
++  if (d.expiry) notes.push('<div class="note">Monthly F&amp;O expiry day. Volume is distorted by positions being closed or rolled, so RVOL reads higher than usual.</div>');
++  if (d.err) notes.push(`<div class="note">${esc(d.err)}</div>`);
++  $("notes").innerHTML = notes.join("");
++}
++async function load() {
++  if (!$("wrap").offsetParent) return;       // the tab is hidden: do not poll
++  try {
++    S.data = await (await fetch(`/api/rvx/live?t=${S.t}&floor=${S.floor}`)).json();
++    draw();
++  } catch (e) { $("bar").innerHTML = "<span>The app is not answering.</span>"; }
++}
++$("t").value = S.t; $("floor").value = S.floor; $("q").value = S.q;
++const seg = (id, key) => { const el = $(id); el.querySelectorAll("button").forEach(b => { b.classList.toggle("on", b.dataset.v === S[key]); b.onclick = () => { S[key] = b.dataset.v; el.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); save(); draw(); }; }); };
++seg("side", "side"); seg("gr", "gr");
++$("t").onchange = () => { S.t = Math.max(0.5, +$("t").value || 1.5); save(); load(); };
++$("floor").onchange = () => { S.floor = Math.max(0, +$("floor").value || 0); save(); load(); };
++$("q").oninput = () => { S.q = $("q").value; draw(); };
++$("sbtn").onclick = async () => {
++  $("sout").innerHTML = '<p>Working…</p>';
++  try {
++    const d = await (await fetch("/api/rvx/study")).json();
++    if (!d.rows || !d.rows.length) { $("sout").innerHTML = `<p>${esc(d.note || "No data yet.")}</p>`; return; }
++    const c = (m, h, n) => n ? `<span class="${cls(m)}">${sg(m)}%</span> <span class="muted">· ${f(h, 0)}% up · n=${n}</span>` : "–";
++    let g = "", rows = "";
++    d.rows.forEach(r => { if (r.group !== g) { g = r.group; rows += `<tr><td colspan="5" class="l"><b>${esc(g)}</b></td></tr>`; } rows += `<tr><td class="l">${esc(r.band)}</td><td>${r.n}</td><td>${c(r.m15, r.h15, r.n15)}</td><td>${c(r.m30, r.h30, r.n30)}</td><td>${c(r.m60, r.h60, r.n60)}</td></tr>`; });
++    $("sout").innerHTML = `<p>${d.days} day(s) of snapshots, ${d.samples} samples. ${esc(d.note)}</p><div class="card"><table><thead><tr><th class="l">RVOL band</th><th>Samples</th><th>After 15 min</th><th>After 30 min</th><th>After 60 min</th></tr></thead><tbody>${rows}</tbody></table></div>`;
++  } catch (e) { $("sout").innerHTML = "<p>Could not read the study.</p>"; }
++};
++load(); setInterval(load, 15000);
++</script>
++</body>
++</html>

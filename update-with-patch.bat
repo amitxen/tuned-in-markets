@@ -7,3 +7,5 @@ if not exist .venv\Scripts\python.exe (echo Run install.bat first. & pause & exi
 .venv\Scripts\python tools\update.py
 if errorlevel 1 (echo The update failed, so the patch was not applied. & pause & exit /b 1)
 call apply-local-patch.bat
+if errorlevel 1 exit /b 1
+call apply-rvol-patch.bat
