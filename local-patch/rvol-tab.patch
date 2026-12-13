@@ -40,10 +40,10 @@ index 0000000..43a5e5f
 +"""
 diff --git a/rvx/engine.py b/rvx/engine.py
 new file mode 100644
-index 0000000..dca26cc
+index 0000000..5278bb7
 --- /dev/null
 +++ b/rvx/engine.py
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,362 @@
 +"""RVX engine: time-adjusted RVOL, traded-value RVOL, price confirmation, and a snapshot log to measure what works.
 +
 +Self-contained: it reads NSE (one call a minute while the market is open) and Yahoo 5-minute history (once a day). It does not use
@@ -70,7 +70,8 @@ index 0000000..dca26cc
 +DATA = M.DATA / "rvx"
 +NSE = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol="
 +YH = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?interval=5m&range=1mo"
-+LOG_T = 1.5                               # thresholds used for the score written to the snapshot log
++OPEN_FROM = 5                               # from this minute to minute 15 a shorter "opening" grade is given
++LOG_T = 1.5                              # thresholds used for the score written to the snapshot log
 +
 +UNIVERSE = "NIFTY 500"                    # NSE index whose stocks are scored (one call returns all of them with volume and value)
 +STATE = {"rows": [], "time": None, "m": None, "live": False, "nifty": None, "data_date": None, "expiry": False, "err": "",
@@ -273,17 +274,32 @@ index 0000000..dca26cc
 +        g("rs") is not None and side * g("rs") >= 0.3,                                       # beating (or lagging) Nifty
 +        g("r15") is not None and g("r15") >= t and (g("r15p") is None or g("r15p") >= 1.0),  # still going: last 15 minutes busy too
 +    ]
-+    n = sum(chk)
 +    flags = []
-+    if m < 15:
++    opening = OPEN_FROM <= m < 15
++    if opening:
++        # Minutes 5-14: the 15-minute window, range position and move-from-open checks mean nothing yet, so a shorter five-check grade is used.
++        gp = g("gap")
++        chk = [
++            chk[0], chk[1], chk[2],
++            gp is not None and g("from_open") is not None and side * gp >= 0.3 and side * g("from_open") >= 0,   # gapped the right way and still holding the open
++            chk[5],
++        ]
++        flags.append("OPENING")
++    elif m < 15:
 +        flags.append("EARLY")
++    n = sum(chk)
 +    if 345 <= m < SESS:
 +        flags.append("LATE")
 +    liquid = (g("avg_val_cr") or 0) >= floor
 +    if not liquid:
 +        flags.append("THIN")
-+    gr = "" if flags and ("EARLY" in flags or "THIN" in flags) else "A" if n >= 6 else "B" if n == 5 else "C" if n == 4 else ""
-+    return {"side": "bull" if side > 0 else "bear", "checks": [int(c) for c in chk], "score": n, "grade": gr, "flags": flags}
++    if "EARLY" in flags or "THIN" in flags:
++        gr = ""
++    elif opening:
++        gr = "A" if n == 5 else "B" if n == 4 else ""
++    else:
++        gr = "A" if n >= 6 else "B" if n == 5 else "C" if n == 4 else ""
++    return {"side": "bull" if side > 0 else "bear", "checks": [int(c) for c in chk], "score": n, "grade": gr, "flags": flags, "mode": "open" if opening else "full"}
 +
 +
 +# ---------- the loop ----------
@@ -330,7 +346,8 @@ index 0000000..dca26cc
 +        if new:
 +            w.writerow(["t", "m", "sym", "ltp", "vol", "val", "rvol", "vrvol", "r15", "vwap_pos", "pct", "from_open", "rs", "score"])
 +        for r in rows:
-+            sc = grade(r, LOG_T, 0, m)["score"]
++            gd = grade(r, LOG_T, 0, m)
++            sc = "" if m < 15 else gd["score"]        # the first 15 minutes are not a 7-check score, so they are kept out of the study
 +            w.writerow([ts, round(m, 2), r["sym"], r["ltp"], r["vol"], int((r["val_cr"] or 0) * 1e7), r["rvol"], r["vrvol"], r["r15"], r["vwap_pos"], r["pct"],
 +                        r["from_open"], r["rs"], sc])
 +
@@ -517,10 +534,10 @@ index 5321b19..6278196 100644
  // ---------- notice, warm-up status ----------
 diff --git a/web/rvol.html b/web/rvol.html
 new file mode 100644
-index 0000000..e7d6792
+index 0000000..0777df7
 --- /dev/null
 +++ b/web/rvol.html
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,192 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -569,6 +586,7 @@ index 0000000..e7d6792
 +td b{font-weight:700}
 +td small{display:block;color:var(--muted);font-size:10.5px;max-width:128px;overflow:hidden;text-overflow:ellipsis}
 +.g{display:inline-block;min-width:24px;text-align:center;border-radius:6px;padding:1px 7px;font:800 11px Inter}
++.g.op{outline:1.5px dashed #6b7691;outline-offset:1px}
 +.gA{background:#ffd43b;color:#141a26}.gB{background:#d7ecff;color:#0f4c8a}.gC{background:#eef1f5;color:#44506a}
 +.fl{display:inline-block;font:700 9px Inter;letter-spacing:.4px;border-radius:4px;padding:1px 5px;margin-left:5px;background:#eef1f5;color:#6b7487;vertical-align:1px}
 +.fl.w{background:#fff1e0;color:#9a4b00}
@@ -609,7 +627,7 @@ index 0000000..e7d6792
 +  <div class="col short"><div class="ch"><span>SHORT</span><small>stocks down on the day, with volume behind the move</small><span class="n" id="ns"></span></div><div class="card"><table id="ts"></table></div></div>
 +</div>
 +<div class="how">
-+  <b>How the grade works.</b> Seven yes/no checks: ① RVOL at or above the minimum ② value RVOL at or above the minimum ③ price on the right side of VWAP ④ moved at least half a normal daily range from the open ⑤ sitting in the top 30% of the day's range (bottom 30% for the short side) ⑥ beating Nifty by 0.3% or more (lagging it by 0.3% or more, for the short side) ⑦ the last 15 minutes are also busy. 6 or 7 = A, 5 = B, 4 = C. Nothing is graded in the first 15 minutes or for THIN stocks. A stock sits in the Long column if it is up on the day and in the Short column if it is down; each column is graded against its own direction. These are filters for your own review, not predictions or advice. Use the study below to see what actually worked.
++  <b>How the grade works.</b> Seven yes/no checks: ① RVOL at or above the minimum ② value RVOL at or above the minimum ③ price on the right side of VWAP ④ moved at least half a normal daily range from the open ⑤ sitting in the top 30% of the day's range (bottom 30% for the short side) ⑥ beating Nifty by 0.3% or more (lagging it by 0.3% or more, for the short side) ⑦ the last 15 minutes are also busy. 6 or 7 = A, 5 = B, 4 = C. <b>Opening (minutes 5 to 15, dashed grade):</b> too early for ④ ⑤ ⑦, so five checks are used instead: ① ② ③, ⑥ and "gapped the right way by 0.3% or more and still holding the open". 5 = A, 4 = B, nothing lower. Volume this early is a small sample, so treat opening grades as a shortlist and look again after 9:30. Nothing is graded in the first 5 minutes or for THIN stocks. A stock sits in the Long column if it is up on the day and in the Short column if it is down; each column is graded against its own direction. These are filters for your own review, not predictions or advice. Use the study below to see what actually worked.
 +</div>
 +<div class="study">
 +  <h3>What worked? Measured from your own snapshots</h3>
@@ -629,6 +647,7 @@ index 0000000..e7d6792
 +const sg = v => v == null ? "–" : (v > 0 ? "+" : "") + f(v);
 +const cls = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
 +const CK = ["RVOL at or above the minimum", "Value RVOL at or above the minimum", "Price on the right side of VWAP", "Moved at least half a normal daily range from the open", "Near the high (or low) of the day's range", "Beating (or lagging) Nifty by 0.3% or more", "Last 15 minutes also busy"];
++const CKO = ["RVOL at or above the minimum", "Value RVOL at or above the minimum", "Price on the right side of VWAP", "Gapped the right way at the open and still holding it", "Beating (or lagging) Nifty by 0.3% or more"];
 +const RANK = {A: 3, B: 2, C: 1, "": 0};
 +
 +const COLS = [
@@ -656,13 +675,13 @@ index 0000000..e7d6792
 +  const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
 +  const hot = v => v != null && v >= S.t ? "hot" : "";
 +  const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
-+<td class="l">${r.grade ? `<span class="g g${r.grade}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
-+<td><span class="ck" title="${r.score} of 7">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc(CK[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
++<td class="l">${r.grade ? `<span class="g g${r.grade}${r.mode === "open" ? " op" : ""}" title="${r.mode === "open" ? "Opening grade: only 5 checks, as it is too early for the rest. Less reliable than a full grade." : ""}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
++<td><span class="ck" title="${r.score} of ${r.checks.length}">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc((r.mode === "open" ? CKO : CK)[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
 +<td class="mono ${cls(r.pct)}">${sg(r.pct)}</td>
 +<td class="mono ${hot(r.rvol)}">${r.rvol == null ? "–" : f(r.rvol) + "x"}</td><td class="mono ${hot(r.vrvol)}">${r.vrvol == null ? "–" : f(r.vrvol) + "x"}</td>
 +<td class="mono ${hot(r.r15)}">${r.r15 == null ? "–" : f(r.r15) + "x"}</td>
 +<td class="mono ${cls(r.vwap_pos)}">${sg(r.vwap_pos)}</td><td class="mono ${cls(r.rs)}">${sg(r.rs)}</td></tr>`).join("");
-+  const msg = all.length ? (S.gr !== "all" && d.m < 15 && d.live ? "Nothing is graded in the first 15 minutes. Pick Everything to see the raw numbers." : `No ${label} stock passes this filter right now. Try Everything, or lower the minimum RVOL.`) : "Waiting for the first numbers.";
++  const msg = all.length ? (S.gr !== "all" && d.m < 15 && d.live ? (d.m < 5 ? "Nothing is graded in the first 5 minutes. Pick Everything to see the raw numbers." : "Opening grades need 4 of 5 checks. Nothing qualifies yet. Pick Everything to see the raw numbers.") : `No ${label} stock passes this filter right now. Try Everything, or lower the minimum RVOL.`) : "Waiting for the first numbers.";
 +  el.innerHTML = `<thead><tr>${th}</tr></thead><tbody>${body}</tbody>` + (rows.length ? "" : `<tbody><tr><td colspan="${COLS.length}" class="empty">${msg}</td></tr></tbody>`);
 +  el.querySelectorAll("th").forEach(h => h.onclick = () => { const k = h.dataset.k; S.dir = S.sort === k ? -S.dir : (k === "sym" ? 1 : -1); S.sort = k; draw(); });
 +  el.querySelectorAll("tr.row").forEach(tr => tr.onclick = () => window.openChart && window.openChart(tr.dataset.s));
