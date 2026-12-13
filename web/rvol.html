@@ -46,6 +46,7 @@ tr.row{cursor:pointer}tr.row:hover{background:#f6f8fb}
 td b{font-weight:700}
 td small{display:block;color:var(--muted);font-size:10.5px;max-width:128px;overflow:hidden;text-overflow:ellipsis}
 .g{display:inline-block;min-width:24px;text-align:center;border-radius:6px;padding:1px 7px;font:800 11px Inter}
+.g.op{outline:1.5px dashed #6b7691;outline-offset:1px}
 .gA{background:#ffd43b;color:#141a26}.gB{background:#d7ecff;color:#0f4c8a}.gC{background:#eef1f5;color:#44506a}
 .fl{display:inline-block;font:700 9px Inter;letter-spacing:.4px;border-radius:4px;padding:1px 5px;margin-left:5px;background:#eef1f5;color:#6b7487;vertical-align:1px}
 .fl.w{background:#fff1e0;color:#9a4b00}
@@ -86,7 +87,7 @@ td small{display:block;color:var(--muted);font-size:10.5px;max-width:128px;overf
   <div class="col short"><div class="ch"><span>SHORT</span><small>stocks down on the day, with volume behind the move</small><span class="n" id="ns"></span></div><div class="card"><table id="ts"></table></div></div>
 </div>
 <div class="how">
-  <b>How the grade works.</b> Seven yes/no checks: ① RVOL at or above the minimum ② value RVOL at or above the minimum ③ price on the right side of VWAP ④ moved at least half a normal daily range from the open ⑤ sitting in the top 30% of the day's range (bottom 30% for the short side) ⑥ beating Nifty by 0.3% or more (lagging it by 0.3% or more, for the short side) ⑦ the last 15 minutes are also busy. 6 or 7 = A, 5 = B, 4 = C. Nothing is graded in the first 15 minutes or for THIN stocks. A stock sits in the Long column if it is up on the day and in the Short column if it is down; each column is graded against its own direction. These are filters for your own review, not predictions or advice. Use the study below to see what actually worked.
+  <b>How the grade works.</b> Seven yes/no checks: ① RVOL at or above the minimum ② value RVOL at or above the minimum ③ price on the right side of VWAP ④ moved at least half a normal daily range from the open ⑤ sitting in the top 30% of the day's range (bottom 30% for the short side) ⑥ beating Nifty by 0.3% or more (lagging it by 0.3% or more, for the short side) ⑦ the last 15 minutes are also busy. 6 or 7 = A, 5 = B, 4 = C. <b>Opening (minutes 5 to 15, dashed grade):</b> too early for ④ ⑤ ⑦, so five checks are used instead: ① ② ③, ⑥ and "gapped the right way by 0.3% or more and still holding the open". 5 = A, 4 = B, nothing lower. Volume this early is a small sample, so treat opening grades as a shortlist and look again after 9:30. Nothing is graded in the first 5 minutes or for THIN stocks. A stock sits in the Long column if it is up on the day and in the Short column if it is down; each column is graded against its own direction. These are filters for your own review, not predictions or advice. Use the study below to see what actually worked.
 </div>
 <div class="study">
   <h3>What worked? Measured from your own snapshots</h3>
@@ -106,6 +107,7 @@ const f = (v, d = 2) => v == null ? "–" : Number(v).toLocaleString("en-IN", {m
 const sg = v => v == null ? "–" : (v > 0 ? "+" : "") + f(v);
 const cls = v => v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "";
 const CK = ["RVOL at or above the minimum", "Value RVOL at or above the minimum", "Price on the right side of VWAP", "Moved at least half a normal daily range from the open", "Near the high (or low) of the day's range", "Beating (or lagging) Nifty by 0.3% or more", "Last 15 minutes also busy"];
+const CKO = ["RVOL at or above the minimum", "Value RVOL at or above the minimum", "Price on the right side of VWAP", "Gapped the right way at the open and still holding it", "Beating (or lagging) Nifty by 0.3% or more"];
 const RANK = {A: 3, B: 2, C: 1, "": 0};
 
 const COLS = [
@@ -133,13 +135,13 @@ function table(el, side, label) {
   const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
   const hot = v => v != null && v >= S.t ? "hot" : "";
   const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
-<td class="l">${r.grade ? `<span class="g g${r.grade}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
-<td><span class="ck" title="${r.score} of 7">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc(CK[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
+<td class="l">${r.grade ? `<span class="g g${r.grade}${r.mode === "open" ? " op" : ""}" title="${r.mode === "open" ? "Opening grade: only 5 checks, as it is too early for the rest. Less reliable than a full grade." : ""}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
+<td><span class="ck" title="${r.score} of ${r.checks.length}">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc((r.mode === "open" ? CKO : CK)[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
 <td class="mono ${cls(r.pct)}">${sg(r.pct)}</td>
 <td class="mono ${hot(r.rvol)}">${r.rvol == null ? "–" : f(r.rvol) + "x"}</td><td class="mono ${hot(r.vrvol)}">${r.vrvol == null ? "–" : f(r.vrvol) + "x"}</td>
 <td class="mono ${hot(r.r15)}">${r.r15 == null ? "–" : f(r.r15) + "x"}</td>
 <td class="mono ${cls(r.vwap_pos)}">${sg(r.vwap_pos)}</td><td class="mono ${cls(r.rs)}">${sg(r.rs)}</td></tr>`).join("");
-  const msg = all.length ? (S.gr !== "all" && d.m < 15 && d.live ? "Nothing is graded in the first 15 minutes. Pick Everything to see the raw numbers." : `No ${label} stock passes this filter right now. Try Everything, or lower the minimum RVOL.`) : "Waiting for the first numbers.";
+  const msg = all.length ? (S.gr !== "all" && d.m < 15 && d.live ? (d.m < 5 ? "Nothing is graded in the first 5 minutes. Pick Everything to see the raw numbers." : "Opening grades need 4 of 5 checks. Nothing qualifies yet. Pick Everything to see the raw numbers.") : `No ${label} stock passes this filter right now. Try Everything, or lower the minimum RVOL.`) : "Waiting for the first numbers.";
   el.innerHTML = `<thead><tr>${th}</tr></thead><tbody>${body}</tbody>` + (rows.length ? "" : `<tbody><tr><td colspan="${COLS.length}" class="empty">${msg}</td></tr></tbody>`);
   el.querySelectorAll("th").forEach(h => h.onclick = () => { const k = h.dataset.k; S.dir = S.sort === k ? -S.dir : (k === "sym" ? 1 : -1); S.sort = k; draw(); });
   el.querySelectorAll("tr.row").forEach(tr => tr.onclick = () => window.openChart && window.openChart(tr.dataset.s));

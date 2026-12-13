@@ -24,7 +24,8 @@ DAYS, MIN_DAYS = 20, 8                    # sessions averaged, and the fewest we
 DATA = M.DATA / "rvx"
 NSE = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol="
 YH = "https://query1.finance.yahoo.com/v8/finance/chart/{}.NS?interval=5m&range=1mo"
-LOG_T = 1.5                               # thresholds used for the score written to the snapshot log
+OPEN_FROM = 5                               # from this minute to minute 15 a shorter "opening" grade is given
+LOG_T = 1.5                              # thresholds used for the score written to the snapshot log
 
 UNIVERSE = "NIFTY 500"                    # NSE index whose stocks are scored (one call returns all of them with volume and value)
 STATE = {"rows": [], "time": None, "m": None, "live": False, "nifty": None, "data_date": None, "expiry": False, "err": "",
@@ -227,17 +228,32 @@ def grade(row, t, floor, m):
         g("rs") is not None and side * g("rs") >= 0.3,                                       # beating (or lagging) Nifty
         g("r15") is not None and g("r15") >= t and (g("r15p") is None or g("r15p") >= 1.0),  # still going: last 15 minutes busy too
     ]
-    n = sum(chk)
     flags = []
-    if m < 15:
+    opening = OPEN_FROM <= m < 15
+    if opening:
+        # Minutes 5-14: the 15-minute window, range position and move-from-open checks mean nothing yet, so a shorter five-check grade is used.
+        gp = g("gap")
+        chk = [
+            chk[0], chk[1], chk[2],
+            gp is not None and g("from_open") is not None and side * gp >= 0.3 and side * g("from_open") >= 0,   # gapped the right way and still holding the open
+            chk[5],
+        ]
+        flags.append("OPENING")
+    elif m < 15:
         flags.append("EARLY")
+    n = sum(chk)
     if 345 <= m < SESS:
         flags.append("LATE")
     liquid = (g("avg_val_cr") or 0) >= floor
     if not liquid:
         flags.append("THIN")
-    gr = "" if flags and ("EARLY" in flags or "THIN" in flags) else "A" if n >= 6 else "B" if n == 5 else "C" if n == 4 else ""
-    return {"side": "bull" if side > 0 else "bear", "checks": [int(c) for c in chk], "score": n, "grade": gr, "flags": flags}
+    if "EARLY" in flags or "THIN" in flags:
+        gr = ""
+    elif opening:
+        gr = "A" if n == 5 else "B" if n == 4 else ""
+    else:
+        gr = "A" if n >= 6 else "B" if n == 5 else "C" if n == 4 else ""
+    return {"side": "bull" if side > 0 else "bear", "checks": [int(c) for c in chk], "score": n, "grade": gr, "flags": flags, "mode": "open" if opening else "full"}
 
 
 # ---------- the loop ----------
@@ -284,7 +300,8 @@ def write_log(rows, m):
         if new:
             w.writerow(["t", "m", "sym", "ltp", "vol", "val", "rvol", "vrvol", "r15", "vwap_pos", "pct", "from_open", "rs", "score"])
         for r in rows:
-            sc = grade(r, LOG_T, 0, m)["score"]
+            gd = grade(r, LOG_T, 0, m)
+            sc = "" if m < 15 else gd["score"]        # the first 15 minutes are not a 7-check score, so they are kept out of the study
             w.writerow([ts, round(m, 2), r["sym"], r["ltp"], r["vol"], int((r["val_cr"] or 0) * 1e7), r["rvol"], r["vrvol"], r["r15"], r["vwap_pos"], r["pct"],
                         r["from_open"], r["rs"], sc])
 
