@@ -97,7 +97,8 @@ td:first-child small{white-space:nowrap}
 </div>
 <div class="study">
   <h3>What worked? Measured from your own snapshots</h3>
-  <p>Every minute the market is open, each stock's numbers are saved to <span class="mono">data/rvx/</span>. After a few weeks this table shows what stocks did 15, 30 and 60 minutes after each RVOL band, in their own direction. Judge your thresholds by this, not by the grade.</p>
+  <p>Every minute the market is open, each stock's numbers are saved to <span class="mono">data/rvx/</span>. This shows what stocks did 15, 30 and 60 minutes after a signal, counting each stock once a day, measured against Nifty, in the stock's own direction, with trading costs taken off. Judge your thresholds by this, not by the grade.</p>
+  <label class="minp" title="Brokerage, taxes and slippage for one buy and one sell, as a percent of the trade. Your own number: this is only a starting guess.">Costs per round trip <input id="cost" type="number" step="0.01" min="0" value="0.10">%</label>
   <button id="sbtn">Show study</button>
   <div id="sout"></div>
 </div>
@@ -205,12 +206,13 @@ $("q").oninput = () => { S.q = $("q").value; draw(); };
 $("sbtn").onclick = async () => {
   $("sout").innerHTML = '<p>Working…</p>';
   try {
-    const d = await (await fetch("/api/rvx/study")).json();
-    if (!d.rows || !d.rows.length) { $("sout").innerHTML = `<p>${esc(d.note || "No data yet.")}</p>`; return; }
-    const c = (m, h, n) => n ? `<span class="${cls(m)}">${sg(m)}%</span> <span class="muted">· ${f(h, 0)}% up · n=${n}</span>` : "–";
-    let g = "", rows = "";
-    d.rows.forEach(r => { if (r.group !== g) { g = r.group; rows += `<tr><td colspan="5" class="l"><b>${esc(g)}</b></td></tr>`; } rows += `<tr><td class="l">${esc(r.band)}</td><td>${r.n}</td><td>${c(r.m15, r.h15, r.n15)}</td><td>${c(r.m30, r.h30, r.n30)}</td><td>${c(r.m60, r.h60, r.n60)}</td></tr>`; });
-    $("sout").innerHTML = `<p>${d.days} day(s) of snapshots, ${d.samples} samples. ${esc(d.note)}</p><div class="card"><table><thead><tr><th class="l">RVOL band</th><th>Samples</th><th>After 15 min</th><th>After 30 min</th><th>After 60 min</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const cost = Math.max(0, +$("cost").value || 0);
+    const d = await (await fetch(`/api/rvx/study?floor=${S.floor}&cost=${cost}`)).json();
+    if (!d.tables || !d.tables.length) { $("sout").innerHTML = `<p>${esc(d.note || "No data yet.")}</p>`; return; }
+    const c = x => x.n ? `<span class="${x.n < d.min_n ? "muted" : cls(x.net)}" title="Before costs: ${sg(x.gross)}%">${sg(x.net)}% · ${f(x.hit, 0)}% · n=${x.n}</span>` : "–";
+    const tbl = t => `<h3 style="margin-top:14px;font-size:13px">${esc(t.title)}</h3><div class="card"><table><thead><tr><th class="l">Signal</th><th>Events</th><th>Days</th><th>After 15 min</th><th>After 30 min</th><th>After 60 min</th></tr></thead><tbody>${t.rows.map(r => `<tr><td class="l" style="${/^\s/.test(r.label) ? "padding-left:30px;color:var(--muted)" : ""}">${esc(r.label.trim())}</td><td class="mono">${r.n}</td><td class="mono">${r.days}</td><td class="mono">${c(r.h15)}</td><td class="mono">${c(r.h30)}</td><td class="mono">${c(r.h60)}</td></tr>`).join("")}</tbody></table></div>`;
+    const few = d.days < 10 ? `<div class="note">Only ${d.days} day${d.days === 1 ? "" : "s"} of snapshots so far. Every event on one day shares that day's market, so nothing here is a result yet. Look again after 15 to 20 sessions.</div>` : "";
+    $("sout").innerHTML = few + `<p>${d.days} day(s) of snapshots. ${esc(d.note)}</p>` + d.tables.map(tbl).join("");
   } catch (e) { $("sout").innerHTML = "<p>Could not read the study.</p>"; }
 };
 load(); setInterval(load, 15000);

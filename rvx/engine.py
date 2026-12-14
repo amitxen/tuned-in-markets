@@ -350,7 +350,7 @@ def run(log=print):
 def handle(path, q):
     if path == "/api/rvx/study":
         from . import study
-        return study.run()
+        return study.run(float(q.get("floor") or 30), float(q.get("cost") or 0.1))
     t = float(q.get("t") or 1.5)
     floor = float(q.get("floor") or 30)
     with LOCK:
