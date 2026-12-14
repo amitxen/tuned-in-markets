@@ -534,10 +534,10 @@ index 5321b19..6278196 100644
  // ---------- notice, warm-up status ----------
 diff --git a/web/rvol.html b/web/rvol.html
 new file mode 100644
-index 0000000..0777df7
+index 0000000..9a58c61
 --- /dev/null
 +++ b/web/rvol.html
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,220 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -590,6 +590,12 @@ index 0000000..0777df7
 +.gA{background:#ffd43b;color:#141a26}.gB{background:#d7ecff;color:#0f4c8a}.gC{background:#eef1f5;color:#44506a}
 +.fl{display:inline-block;font:700 9px Inter;letter-spacing:.4px;border-radius:4px;padding:1px 5px;margin-left:5px;background:#eef1f5;color:#6b7487;vertical-align:1px}
 +.fl.w{background:#fff1e0;color:#9a4b00}
++td:first-child{white-space:normal;max-width:158px}
++td:first-child small{white-space:nowrap}
++.fl.smc.l{background:var(--upbg);color:#14733f;box-shadow:inset 0 0 0 1px #bfe3cd}
++.fl.smc.s{background:var(--downbg);color:#a82a3d;box-shadow:inset 0 0 0 1px #f3c3cb}
++.fl.lead{background:#ffd43b;color:#141a26;box-shadow:0 0 0 1px #d4a000}
++.fl.lag{background:var(--down);color:#fff}
 +.ck{display:inline-flex;gap:2px;vertical-align:middle}
 +.ck i{width:9px;height:9px;border-radius:2px;background:#e3e7ee}
 +.ck i.y{background:var(--up)}
@@ -656,6 +662,27 @@ index 0000000..0777df7
 +];
 +const TIPS = {rvol: "Volume so far today ÷ average volume at this time of day over the last 20 sessions", vrvol: "Same, for rupees traded", r15: "Volume in the last 15 minutes ÷ usual for those 15 minutes", vwap_pos: "Price against today's VWAP (value ÷ volume)", pos: "Where price sits between the day's low (left) and high (right)", rs: "Day change minus Nifty's day change"};
 +
++// Labels from the SMC tab (read from its own feed, nothing here changes it): top 3 long / top 3 short, and the leading / lagging sector.
++let SMC = {map: {}, lead: null, lag: null};
++function smcLabels(sym) {
++  const m = SMC.map[sym]; if (!m) return "";
++  let h = "";
++  if (m.rank <= 3) { const up = m.side === "bull"; h += `<span class="fl smc ${up ? "l" : "s"}" title="SMC tab: number ${m.rank} on the ${up ? "long" : "short"} side">SMC ${up ? "▲" : "▼"}${m.rank}</span>`; }
++  if (m.sector && m.sector === SMC.lead) h += `<span class="fl lead" title="Leading sector on the SMC tab">LEAD · ${esc(m.sector)}</span>`;
++  else if (m.sector && m.sector === SMC.lag) h += `<span class="fl lag" title="Lagging sector on the SMC tab">LAG · ${esc(m.sector)}</span>`;
++  return h;
++}
++async function loadSmc() {
++  if (!$("wrap").offsetParent) return;
++  try {
++    const d = await (await fetch("/api/sm/live?paths=0")).json();
++    const real = (d.sectors || []).filter(x => x.name !== "OTHERS" && x.n >= 3);      // the same rule the SMC tab uses
++    const map = {}; (d.stocks || []).forEach(s => { map[s.sym] = {sector: s.sector, rank: s.rank, side: s.side}; });
++    SMC = {map, lead: real[0] ? real[0].name : null, lag: real.length > 1 ? real[real.length - 1].name : null};
++    draw();
++  } catch (e) {}                                                                       // no SMC data: simply no labels
++}
++
 +function visible(side) {
 +  const d = S.data; if (!d) return [];
 +  const q = S.q.trim().toUpperCase();
@@ -674,7 +701,7 @@ index 0000000..0777df7
 +  const d = S.data, all = d.rows.filter(r => r.side === side), rows = visible(side).sort(cmp);
 +  const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
 +  const hot = v => v != null && v >= S.t ? "hot" : "";
-+  const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
++  const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}${smcLabels(r.sym)}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
 +<td class="l">${r.grade ? `<span class="g g${r.grade}${r.mode === "open" ? " op" : ""}" title="${r.mode === "open" ? "Opening grade: only 5 checks, as it is too early for the rest. Less reliable than a full grade." : ""}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
 +<td><span class="ck" title="${r.score} of ${r.checks.length}">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc((r.mode === "open" ? CKO : CK)[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
 +<td class="mono ${cls(r.pct)}">${sg(r.pct)}</td>
@@ -727,6 +754,7 @@ index 0000000..0777df7
 +  } catch (e) { $("sout").innerHTML = "<p>Could not read the study.</p>"; }
 +};
 +load(); setInterval(load, 15000);
++loadSmc(); setInterval(loadSmc, 30000);
 +</script>
 +</body>
 +</html>
