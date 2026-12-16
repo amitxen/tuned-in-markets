@@ -31,7 +31,7 @@ rmdir /s /q .velax-backup
 echo.
 echo VELA tab applied.
 if not exist web\velax\vendor\velax.bundle.js echo Now run install-velax.bat once to fetch the chart library, then start the app with run-keepalive.bat
-if exist web\velax\vendor\velax.bundle.js echo Start the app with run-keepalive.bat
+if exist web\velax\vendor\velax.bundle.js echo If the VELA chart says its library is out of date, run install-velax.bat once more (safe to repeat), then start the app with run-keepalive.bat
 pause
 exit /b 0
 

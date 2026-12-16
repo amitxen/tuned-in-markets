@@ -427,6 +427,11 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def end_headers(self):                       # VELAX: the VELA page and its chart bundle change with updates, so the browser must ask each time
+        if self.path.startswith("/velax"):
+            self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def send_json(self, obj, code=200):
         body = json.dumps(_finite(obj), default=str, allow_nan=False).encode()
         zipped = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "")

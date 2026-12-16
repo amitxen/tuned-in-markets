@@ -1,17 +1,25 @@
 diff --git a/app.py b/app.py
-index 0cbc28c..774aaef 100644
+index 0cbc28c..38ffd13 100644
 --- a/app.py
 +++ b/app.py
 @@ -37,2 +37,3 @@ import envfile
  import scan as SCAN
 +from velax import engine as VELAX                # VELAX: the VELA chart tab (self-contained, see velax/__init__.py)
  from lt import screen as LTSC
-@@ -481,2 +482,4 @@ class Handler(SimpleHTTPRequestHandler):
+@@ -428,2 +429,7 @@ class Handler(SimpleHTTPRequestHandler):
+ 
++    def end_headers(self):                       # VELAX: the VELA page and its chart bundle change with updates, so the browser must ask each time
++        if self.path.startswith("/velax"):
++            self.send_header("Cache-Control", "no-cache")
++        super().end_headers()
++
+     def send_json(self, obj, code=200):
+@@ -481,2 +487,4 @@ class Handler(SimpleHTTPRequestHandler):
              mk = "IN"
 +            if u.path.startswith("/api/velax/"):     # VELAX: broker settings (keys go in the body, never in the address)
 +                return self.send_json(VELAX.handle(u.path, q, body, self))
              if u.path == "/api/lt/watch":
-@@ -532,2 +535,10 @@ class Handler(SimpleHTTPRequestHandler):
+@@ -532,2 +540,10 @@ class Handler(SimpleHTTPRequestHandler):
                      return self.send_json(INF.deals(q.get("sym"), limit=12))
 +            if u.path.startswith("/api/velax/"):     # VELAX
 +                r = VELAX.handle(u.path, q, None, self)
@@ -65,10 +73,10 @@ index 0000000..c2658d7
 +node_modules/
 diff --git a/velax/LICENSES.md b/velax/LICENSES.md
 new file mode 100644
-index 0000000..e720709
+index 0000000..877393f
 --- /dev/null
 +++ b/velax/LICENSES.md
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,27 @@
 +# Licences of what the VELA tab uses
 +
 +Nothing from these packages is stored in git. `install-velax.bat` downloads them from npm (install scripts switched off), and builds one browser file,
@@ -85,21 +93,35 @@ index 0000000..e720709
 +If that changes, read the licences, or LuxAlgo's commercial options, first.
 +
 +Pine Script is a trademark of TradingView, Inc. These packages are independent of TradingView.
++
++## TradingView scripts
++
++The Indicators dialog can list TradingView's own built-in scripts and search its public open-source ones. They are fetched from TradingView's unofficial
++public script service when you pick them (`velax/tv.py`), cached in `data/velax/tv/`, and run only in your browser by the PineTS engine. They are
++TradingView's and their authors' code under whatever terms TradingView and the authors set; nothing is stored in git. The service is not a published API,
++so it can change or stop at any time, and its terms may limit automated use: for personal use, keep it to what you click. Delete `data/velax/tv/` to clear the cache.
++
++## Crypto candles
++
++Vela's bundled Binance, Coinbase and Hyperliquid providers (Apache-2.0, part of `@luxalgo/vela`) call those exchanges' public market-data endpoints straight from your browser. No key is used.
 diff --git a/velax/__init__.py b/velax/__init__.py
 new file mode 100644
-index 0000000..c08f1f0
+index 0000000..12711a9
 --- /dev/null
 +++ b/velax/__init__.py
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,15 @@
 +"""VELAX: the VELA tab, a standalone chart with Pine Script indicators (Vela by LuxAlgo + the vela-pinets addon).
 +
-+Nothing else in the app imports this package. The only places that mention it are the lines tagged "VELAX" in app.py (an import, one GET route
-+and one POST route for the broker settings) and the VELAX block in web/index.html (it builds its own tab button and frame). To remove the tab:
++Nothing else in the app imports this package. The only places that mention it are the lines tagged "VELAX" in app.py (an import, one GET route,
++one POST route for the broker settings, and a cache header for the VELA page) and the VELAX block in web/index.html (it builds its own tab button and frame). To remove the tab:
 +delete this folder, web/velax.html, web/velax/, install-velax.bat, local-patch/velax-tab.patch and apply-velax-patch.bat, and take out those
 +tagged lines. It has no background threads, no shared state and no effect on the SMC or RVOL tabs.
 +
 +Data: engine.py serves Yahoo candles (the default). brokers.py adds Upstox and Fyers as options, with the settings and login for them; the keys
-+are kept in data/velax/brokers.json (not in git). If you remove the tab you can also delete data/velax/ to wipe any saved keys.
++are kept in data/velax/brokers.json (not in git). tv.py fetches TradingView's built-in Pine scripts (and public open-source ones you search for)
++for the Indicators dialog and keeps them in data/velax/tv/. Crypto candles (Binance, Coinbase, Hyperliquid) are fetched by the browser itself
++through Vela's own providers, with no key and nothing passing through this app. If you remove the tab you can also delete data/velax/ to wipe
++any saved keys and cached scripts.
 +
 +The chart library is not stored in git: install-velax.bat fetches it from npm and builds web/velax/vendor/velax.bundle.js (see LICENSES.md).
 +"""
@@ -560,11 +582,11 @@ index 0000000..63d42ce
 +    return {"error": "not found"}
 diff --git a/velax/engine.py b/velax/engine.py
 new file mode 100644
-index 0000000..54b06f9
+index 0000000..b75e783
 --- /dev/null
 +++ b/velax/engine.py
-@@ -0,0 +1,91 @@
-+"""VELAX data endpoints. Only two jobs: hand the chart page its candles, and its list of symbols. Everything else is in the browser."""
+@@ -0,0 +1,94 @@
++"""VELAX data endpoints: the chart page's NSE candles and symbol list, the broker settings (brokers.py) and TradingView's Pine scripts (tv.py). Everything else is in the browser."""
 +import json
 +import re
 +import time
@@ -572,6 +594,7 @@ index 0000000..54b06f9
 +
 +from sm import market as M
 +from velax import brokers as BR
++from velax import tv as TV
 +
 +NSE_LIST = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=" + urllib.parse.quote("NIFTY 500")
 +YF = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}&includePrePost=false"
@@ -652,20 +675,31 @@ index 0000000..54b06f9
 +        return bars(sym, tf)
 +    if path == "/api/velax/symbols":
 +        return {"symbols": symbols()}
++    if path.startswith("/api/velax/tv/"):
++        return TV.handle(path, q)
 +    if path.startswith(("/api/velax/broker/", "/api/velax/cb/")):
 +        return BR.handle(path, q, body, req)
 +    return {"error": "not found"}
 diff --git a/velax/entry.js b/velax/entry.js
 new file mode 100644
-index 0000000..0120a78
+index 0000000..4d829b8
 --- /dev/null
 +++ b/velax/entry.js
-@@ -0,0 +1,5 @@
-+// Bundled by install-velax.bat into web/velax/vendor/velax.bundle.js. Puts the Vela workspace and the Pine Script engines on window.VelaX.
+@@ -0,0 +1,14 @@
++// Bundled by install-velax.bat into web/velax/vendor/velax.bundle.js. Puts the Vela workspace, the Pine Script engines, the free crypto
++// feeds and the plugin hooks (right toolbar, side panels, indicator dialog) on window.VelaX.
 +import { VelaWorkspace } from '@luxalgo/vela/workspace';
 +import { PineEngine, PineWorkerEngine } from '@luxalgo/vela-pinets';
++import { registerWidgetAction, registerSidePanel, registerIcon, registerStatePersistence } from '@luxalgo/vela/plugin';
++import { BinanceProvider } from '@luxalgo/vela/providers/binance';
++import { CoinbaseProvider } from '@luxalgo/vela/providers/coinbase';
++import { HyperliquidProvider } from '@luxalgo/vela/providers/hyperliquid';
 +
-+window.VelaX = { VelaWorkspace, PineEngine, PineWorkerEngine };
++window.VelaX = {
++  VelaWorkspace, PineEngine, PineWorkerEngine,
++  BinanceProvider, CoinbaseProvider, HyperliquidProvider,
++  registerWidgetAction, registerSidePanel, registerIcon, registerStatePersistence
++};
 diff --git a/velax/package-lock.json b/velax/package-lock.json
 new file mode 100644
 index 0000000..37405c2
@@ -1688,6 +1722,167 @@ index 0000000..6cc73a8
 +    "esbuild": "0.28.2"
 +  }
 +}
+diff --git a/velax/tv.py b/velax/tv.py
+new file mode 100644
+index 0000000..9201b90
+--- /dev/null
++++ b/velax/tv.py
+@@ -0,0 +1,155 @@
++"""VELAX: Pine Script indicators from TradingView's public script service, for the chart's Indicators dialog.
++
++Three read-only jobs: the list of TradingView's own built-in scripts, the source code of one script, and a search of public open-source scripts.
++Everything is fetched from this computer only when you ask, and the answers are kept in data/velax/tv/ (not in git) so TradingView is asked once.
++The code is never run here: it goes to the chart page, where the Pine engine runs it in your browser.
++These are TradingView's unofficial web endpoints, not a published API, so they can change or refuse at any time; the dialog then says so.
++Pine Script and TradingView are trademarks of TradingView, Inc. This is not affiliated with or endorsed by them.
++"""
++import json
++import re
++import time
++import urllib.error
++import urllib.parse
++import urllib.request
++
++from sm import market as M
++
++BASE = "https://pine-facade.tradingview.com/pine-facade/"
++SEARCH = "https://www.tradingview.com/pubscripts-suggest-json/?search={}&offset={}"
++UA = {"User-Agent": "Mozilla/5.0 (compatible; local-chart)", "Accept": "application/json"}
++ID_OK = re.compile(r"^(STD;[A-Za-z0-9_%.\- ]{1,90}|PUB;[A-Za-z0-9]{16,64})$")
++SHORT_OK = re.compile(r"^[A-Za-z0-9]{6,12}$")
++DIR = M.DATA / "velax" / "tv"
++DAY = 86400
++LAST = {"t": 0.0}                                  # one request at a time and a short gap, so a click never turns into a burst
++
++
++def _get(url, timeout=25):
++    wait = 0.35 - (time.time() - LAST["t"])
++    if wait > 0:
++        time.sleep(wait)
++    LAST["t"] = time.time()
++    req = urllib.request.Request(url, headers=UA)
++    with urllib.request.urlopen(req, timeout=timeout) as r:
++        return json.loads(r.read(4_000_000))
++
++
++def _disk(name):
++    return DIR / name
++
++
++def _read(path, max_age=None):
++    try:
++        if max_age is not None and time.time() - path.stat().st_mtime > max_age:
++            return None
++        return json.loads(path.read_text(encoding="utf-8"))
++    except Exception:
++        return None
++
++
++def _write(path, obj):
++    try:
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(json.dumps(obj), encoding="utf-8")
++    except Exception:
++        pass
++
++
++def listing():
++    """TradingView's built-in scripts: [{id, name, kind: study|strategy, short}]. Kept for a day; an old copy is used if TradingView does not answer."""
++    path = _disk("standard.json")
++    hit = _read(path, DAY)
++    if hit is not None:
++        return {"scripts": hit}
++    try:
++        raw = _get(BASE + "list/?filter=standard")
++        rows = []
++        for r in raw:
++            k = (r.get("extra") or {}).get("kind")
++            if k in ("study", "strategy") and ID_OK.match(r.get("scriptIdPart", "")):
++                rows.append({"id": r["scriptIdPart"], "name": r.get("scriptName") or r["scriptIdPart"], "kind": k})
++        rows.sort(key=lambda x: x["name"].lower())
++        _write(path, rows)
++        return {"scripts": rows}
++    except Exception as e:
++        old = _read(path)
++        if old is not None:
++            return {"scripts": old, "stale": True}
++        return {"error": f"TradingView's script list did not answer ({type(e).__name__})."}
++
++
++def source(sid):
++    """The Pine source of one script by id (STD;... built-in, PUB;... public open-source). Protected and invite-only scripts have no readable source."""
++    if not ID_OK.match(sid or ""):
++        return {"error": "That is not a script id."}
++    path = _disk("src-" + re.sub(r"[^A-Za-z0-9]", "_", sid) + ".json")
++    hit = _read(path, 7 * DAY)
++    if hit is not None:
++        return hit
++    try:
++        d = _get(BASE + "get/" + urllib.parse.quote(sid, safe="") + "/last")
++    except urllib.error.HTTPError as e:
++        return {"error": "TradingView refused the code of this script." + (" It may be protected or invite-only." if e.code in (401, 403, 404) else f" (HTTP {e.code})")}
++    except Exception as e:
++        return {"error": f"TradingView did not answer ({type(e).__name__})."}
++    src = d.get("source") or ""
++    if not src.strip() or d.get("scriptAccess") not in (None, "open_no_auth", "open"):
++        return {"error": "This script is protected or invite-only: TradingView keeps its code private, so it cannot run here."}
++    out = {"id": sid, "name": d.get("scriptName") or sid, "source": src, "version": d.get("version")}
++    _write(path, out)
++    return out
++
++
++def search(q, offset=0):
++    """Public open-source scripts matching a word. Each row says who wrote it; the dialog marks them as community code."""
++    q = (q or "").strip()[:60]
++    if len(q) < 2:
++        return {"results": []}
++    try:
++        off = max(0, min(int(offset), 200))
++    except (TypeError, ValueError):
++        off = 0
++    try:
++        raw = _get(SEARCH.format(urllib.parse.quote(q), off))
++    except Exception as e:
++        return {"error": f"TradingView's search did not answer ({type(e).__name__})."}
++    rows = []
++    for r in raw.get("results", []):
++        sid = r.get("scriptIdPart", "")
++        if not ID_OK.match(sid) or r.get("access") not in (1, None) or (r.get("extra") or {}).get("kind") not in ("study", "strategy"):
++            continue
++        rows.append({"id": sid, "name": r.get("scriptName") or r.get("title") or sid, "kind": r["extra"]["kind"], "author": (r.get("author") or {}).get("username", ""),
++                     "likes": r.get("agreeCount", 0), "short": r.get("imageUrl", "")})
++    return {"results": rows}
++
++
++def link(url):
++    """A pasted tradingview.com/script/<id>-<name>/ link: find that script through the search, by the short id in the link."""
++    m = re.match(r"^https?://(?:www\.)?tradingview\.com/script/([A-Za-z0-9]{6,12})(?:-([^/?#]{0,80}))?", (url or "").strip())
++    if not m or not SHORT_OK.match(m.group(1)):
++        return {"error": "Paste a link that looks like tradingview.com/script/AbCd1234-Name/"}
++    short, words = m.group(1), re.sub(r"[-_]+", " ", m.group(2) or "").strip()
++    for q in [words, words.split(" ")[0] if words else ""]:
++        for off in (0, 20, 40):
++            r = search(q, off)
++            if r.get("error"):
++                return r
++            for row in r["results"]:
++                if row["short"] == short:
++                    return {"results": [row]}
++            if len(r["results"]) < 10:
++                break
++    return {"results": [], "note": "That script was not found. It may be protected, invite-only, or too new for the search."}
++
++
++def handle(path, q):
++    if path == "/api/velax/tv/list":
++        return listing()
++    if path == "/api/velax/tv/source":
++        return source(q.get("id", ""))
++    if path == "/api/velax/tv/search":
++        return search(q.get("q", ""), q.get("offset", 0) or 0)
++    if path == "/api/velax/tv/link":
++        return link(q.get("url", ""))
++    return {"error": "not found"}
 diff --git a/web/index.html b/web/index.html
 index 6278196..a0b550f 100644
 --- a/web/index.html
@@ -1729,10 +1924,10 @@ index 6278196..a0b550f 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..f5dfb17
+index 0000000..a36f54c
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,785 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -1741,91 +1936,145 @@ index 0000000..f5dfb17
 +<!-- VELAX: the VELA tab. A complete page on its own (it is shown inside an iframe), so nothing here touches the rest of the app.
 +     It needs web/velax/vendor/velax.bundle.js, which install-velax.bat builds. Remove it with the steps in velax/__init__.py. -->
 +<style>
++:root{--bg:#eef1f5;--card:#fff;--fg:#121826;--mut:#6b7487;--sub:#44506a;--line:#e1e5ec;--hov:#f4f6fa;--acc:#2563eb;--okbg:#e8f6ee;--okfg:#14733f;--wbg:#fff4e0;--wfg:#8a5200;--bbg:#fdecee;--bfg:#b42336;--help:#f7f9fc;--up:#14733f;--down:#b42336}
++html[data-theme=dark]{--bg:#0f161d;--card:#161f29;--fg:#d6dee5;--mut:#93a2af;--sub:#b3c0cb;--line:#2b3946;--hov:#1d2935;--acc:#3b82f6;--okbg:#10301f;--okfg:#6ee7a1;--wbg:#3a2a0a;--wfg:#ffc266;--bbg:#3a1217;--bfg:#ff8a96;--help:#121a22;--up:#4ade80;--down:#ff7b88}
 +*{box-sizing:border-box}
-+html,body{margin:0;height:100%;background:#eef1f5;color:#121826;font:13px Inter,system-ui,Segoe UI,sans-serif}
-+#app{display:flex;height:100%;min-width:0}
-+#chart{flex:1;min-width:0;height:100%;position:relative}
-+.drw{width:0;overflow:hidden;background:#fff;border-left:1px solid #e1e5ec;display:flex;flex-direction:column;transition:width .15s}
-+.drw.open{width:410px}
-+.drw .in{width:410px;display:flex;flex-direction:column;height:100%;padding:12px 14px;gap:8px}
-+.drw h2{margin:0;font-size:14px;display:flex;align-items:center;gap:8px}
-+.drw h2 span{margin-left:auto;font-weight:500;font-size:11px;color:#6b7487}
-+.drw h2 button{padding:3px 9px}
-+.drw select,.drw input[type=text],.drw input[type=password],.drw textarea{width:100%;border:1px solid #e1e5ec;border-radius:8px;padding:7px 9px;font:12.5px Inter,system-ui,sans-serif;background:#fff;color:#121826}
-+.drw textarea{flex:1;min-height:180px;resize:none;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:2}
-+.drw .row{display:flex;gap:6px;flex-wrap:wrap}
-+.drw button{border:1px solid #e1e5ec;background:#fff;border-radius:8px;padding:6px 11px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer;color:#121826}
-+.drw button:hover{background:#f4f6fa}
-+.drw button.go{background:#2563eb;border-color:#2563eb;color:#fff}
-+.drw button.go:hover{background:#1d4fd0}
-+#msg{font-size:12px;min-height:16px;color:#6b7487;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto}
-+#msg.bad{color:#b42336}
-+#msg.ok{color:#14733f}
-+#added{display:flex;flex-direction:column;gap:4px;max-height:120px;overflow:auto}
-+#added div{display:flex;align-items:center;gap:6px;font-size:12px;border:1px solid #e1e5ec;border-radius:7px;padding:3px 4px 3px 9px}
-+#added div b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-+#added div button{padding:1px 8px}
-+.note{font-size:11px;color:#6b7487;line-height:1.4}
-+.vt{position:absolute;right:0;z-index:5;writing-mode:vertical-rl;background:#2563eb;color:#fff;border:0;border-radius:8px 0 0 8px;padding:12px 6px;font:700 12px Inter,system-ui,sans-serif;letter-spacing:.5px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
-+.vt.hide{display:none}
-+#tab{top:36%}#dtab{top:calc(36% + 122px)}
-+.drw .in{overflow-y:auto}
-+.seg{display:flex;gap:0}
++html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px Inter,system-ui,Segoe UI,sans-serif}
++#app{height:100%;min-width:0}
++#chart{width:100%;height:100%;position:relative}
++#boot{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:30px;text-align:center;color:var(--sub);background:var(--bg);z-index:20;line-height:1.55}
++#boot code{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
++#stash{display:none}
++
++/* ---- panel content (Pine editor, Data source, Watchlist, Layouts, About live inside Vela's side panels) ---- */
++.pn{display:flex;flex-direction:column;gap:8px;padding:12px 14px;color:var(--fg);font:13px Inter,system-ui,sans-serif;min-height:100%}
++.pn h3{margin:0;font-size:13px;display:flex;align-items:center;gap:8px}
++.pn h3 span{margin-left:auto;font-weight:500;font-size:11px;color:var(--mut)}
++.pn select,.pn input[type=text],.pn input[type=password],.pn textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:12.5px Inter,system-ui,sans-serif;background:var(--card);color:var(--fg)}
++.pn textarea{flex:1;min-height:220px;resize:none;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:2}
++.pn .row{display:flex;gap:6px;flex-wrap:wrap}
++.pn button,.dlg button,#rbar button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 11px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer;color:var(--fg)}
++.pn button:hover,.dlg button:hover,#rbar button:hover{background:var(--hov)}
++.pn button.go,#rbar button.go{background:var(--acc);border-color:var(--acc);color:#fff}
++.pn button.go:hover{filter:brightness(1.08);background:var(--acc)}
++.note{font-size:11px;color:var(--mut);line-height:1.45}
++.msg{font-size:12px;min-height:16px;color:var(--mut);white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto}
++.msg.bad{color:var(--bfg)}.msg.ok{color:var(--okfg)}
++.list{display:flex;flex-direction:column;gap:4px;max-height:150px;overflow:auto}
++.list>div{display:flex;align-items:center;gap:6px;font-size:12px;border:1px solid var(--line);border-radius:7px;padding:3px 4px 3px 9px}
++.list>div b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
++.list>div button{padding:1px 8px}
++.seg{display:flex}
 +.seg button{flex:1;border-radius:0;margin-left:-1px}
 +.seg button:first-child{border-radius:8px 0 0 8px;margin-left:0}
 +.seg button:last-child{border-radius:0 8px 8px 0}
-+.seg button.on{background:#2563eb;border-color:#2563eb;color:#fff}
++.seg button.on{background:var(--acc);border-color:var(--acc);color:#fff}
 +.fld{display:flex;flex-direction:column;gap:3px}
-+.fld label{font-size:11.5px;font-weight:600;color:#44506a}
-+#dstat{font-size:12px;border-radius:8px;padding:7px 9px;background:#f4f6fa;color:#44506a;line-height:1.4;word-break:break-word}
-+#dstat.ok{background:#e8f6ee;color:#14733f}
-+#dstat.warn{background:#fff4e0;color:#8a5200}
-+#dstat.bad{background:#fdecee;color:#b42336}
-+#dmsg{font-size:12px;min-height:16px;color:#6b7487;white-space:pre-wrap;word-break:break-word}
-+#dmsg.bad{color:#b42336}
-+#dmsg.ok{color:#14733f}
-+.help{font-size:11.5px;color:#44506a;line-height:1.5;background:#f7f9fc;border:1px solid #e1e5ec;border-radius:8px;padding:8px 10px}
-+.help code{background:#fff;border:1px solid #e1e5ec;border-radius:5px;padding:0 4px;word-break:break-all;user-select:all}
-+#boot{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:30px;text-align:center;color:#44506a;background:#eef1f5;z-index:20;line-height:1.55}
-+#boot code{background:#fff;border:1px solid #e1e5ec;border-radius:6px;padding:1px 6px}
++.fld label{font-size:11.5px;font-weight:600;color:var(--sub)}
++#dstat{font-size:12px;border-radius:8px;padding:7px 9px;background:var(--hov);color:var(--sub);line-height:1.4;word-break:break-word}
++#dstat.ok{background:var(--okbg);color:var(--okfg)}#dstat.warn{background:var(--wbg);color:var(--wfg)}#dstat.bad{background:var(--bbg);color:var(--bfg)}
++.help{font-size:11.5px;color:var(--sub);line-height:1.5;background:var(--help);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
++.help code{background:var(--card);border:1px solid var(--line);border-radius:5px;padding:0 4px;word-break:break-all;user-select:all}
++.help a,.note a{color:var(--acc)}
++/* watchlist */
++.wl{padding:8px 0}
++.wl .top{padding:0 12px;display:flex;flex-direction:column;gap:8px}
++.wl .items{display:flex;flex-direction:column;margin-top:4px}
++.wl .it{display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;border-left:3px solid transparent}
++.wl .it:hover{background:var(--hov)}.wl .it.cur{background:var(--hov);border-left-color:var(--acc)}
++.wl .it .nm{flex:1;min-width:0}.wl .it .nm b{display:block;font-size:12.5px}.wl .it .nm span{display:block;font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
++.wl .it .px{text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px}.wl .it .px i{display:block;font-style:normal;font-size:11px}
++.wl .it .x{visibility:hidden;border:0;background:none;color:var(--mut);padding:0 4px;font-size:15px;cursor:pointer}.wl .it:hover .x{visibility:visible}
++.up{color:var(--up)}.down{color:var(--down)}
++/* indicators dialog */
++#ind{position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:18px}
++#ind.open{display:flex}
++.dlg{width:min(820px,100%);height:min(620px,100%);background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;box-shadow:0 18px 60px rgba(0,0,0,.4);overflow:hidden}
++.dlg .hd{display:flex;align-items:center;padding:12px 16px 4px}.dlg .hd h2{margin:0;font-size:16px;flex:1}
++.dlg .hd .xx{border:0;background:none;font-size:22px;line-height:1;padding:0 6px;color:var(--mut)}
++.dlg .sr{padding:6px 16px 10px}.dlg .sr input{width:100%;border:1px solid var(--line);border-radius:10px;padding:9px 12px;font:13px Inter,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
++.dlg .bd{flex:1;display:flex;min-height:0;border-top:1px solid var(--line)}
++.dlg .nv{width:200px;flex:none;border-right:1px solid var(--line);padding:8px;overflow:auto}
++.dlg .nv h6{margin:10px 8px 4px;font-size:10.5px;letter-spacing:.06em;color:var(--mut);font-weight:700}
++.dlg .nv a{display:flex;align-items:center;padding:7px 10px;border-radius:8px;cursor:pointer;font-size:13px}.dlg .nv a:hover{background:var(--hov)}.dlg .nv a.on{background:var(--hov);font-weight:700;box-shadow:inset 3px 0 0 var(--acc)}
++.dlg .nv a em{margin-left:auto;font-style:normal;font-size:11px;color:var(--mut)}
++.dlg .mn{flex:1;min-width:0;display:flex;flex-direction:column}
++.dlg .chips{display:flex;gap:6px;padding:10px 14px 4px}.dlg .chips button{border-radius:999px;padding:4px 12px}.dlg .chips button.on{background:var(--fg);color:var(--card);border-color:var(--fg)}
++.dlg .ls{flex:1;overflow:auto;padding:4px 8px}
++.dlg .rw{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;cursor:pointer}.dlg .rw:hover{background:var(--hov)}
++.dlg .rw .t{flex:1;min-width:0}.dlg .rw .t b{display:block;font-size:13px;font-weight:600}.dlg .rw .t span{display:block;font-size:11px;color:var(--mut)}
++.dlg .rw .st{border:0;background:none;color:var(--mut);font-size:16px;padding:0 4px}.dlg .rw .st.on{color:#f5a623}
++.dlg .rw .rm{padding:2px 9px}
++.dlg .ft{border-top:1px solid var(--line);padding:8px 16px;font-size:12px;min-height:34px;color:var(--mut)}
++.dlg .ft.ok{color:var(--okfg)}.dlg .ft.bad{color:var(--bfg)}
++.dlg .empty{padding:18px 12px;color:var(--mut);font-size:12.5px;line-height:1.5}
++/* replay bar */
++#rbar{position:fixed;left:50%;bottom:58px;transform:translateX(-50%);z-index:1500;display:none;align-items:center;gap:6px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:12px;padding:7px 10px;box-shadow:0 8px 28px rgba(0,0,0,.28)}
++#rbar.open{display:flex}#rbar select{border:1px solid var(--line);border-radius:8px;padding:5px 6px;background:var(--card);color:var(--fg);font:12px Inter,system-ui,sans-serif}
++#rbar .st{font-size:11.5px;color:var(--mut);min-width:90px}
 +</style>
 +</head>
 +<body>
-+<div id="app">
-+  <div id="chart"><div id="boot">Loading the chart…</div></div>
-+  <aside id="pine" class="drw"><div class="in">
-+    <h2>Pine Script <span>runs here in your browser</span></h2>
++<div id="app"><div id="chart"><div id="boot">Loading the chart…</div></div></div>
++
++<div id="stash">
++  <div id="pinein" class="pn">
++    <h3>Pine Script <span>runs here in your browser</span></h3>
 +    <select id="lib"><option value="">Pick a script: examples and your saved ones</option></select>
 +    <textarea id="src" spellcheck="false" placeholder="//@version=5&#10;indicator(&quot;My script&quot;, overlay=true)&#10;plot(ta.sma(close, 20))"></textarea>
 +    <input id="nm" type="text" placeholder="Name to save it as (optional)">
-+    <div class="row"><button class="go" id="run">Add to chart</button><button id="save">Save</button><button id="del">Delete saved</button><button id="close" style="margin-left:auto">Hide</button></div>
-+    <div id="msg"></div>
-+    <div class="note">Added to this chart:</div>
-+    <div id="added"></div>
-+    <div class="note">Pine Script is a trademark of TradingView, Inc. These scripts run on the open-source PineTS engine through Vela by LuxAlgo, not on TradingView, so a few built-ins may behave differently or be missing. Candles come from the source chosen under Data source (Yahoo Finance unless you pick a broker) and can trail the exchange; indicators are for your own research, not advice.</div>
-+  </div></aside>
-+  <aside id="data" class="drw"><div class="in">
-+    <h2>Data source <span>where the candles come from</span><button id="dclose">Hide</button></h2>
++    <div class="row"><button class="go" id="run">Add to chart</button><button id="save">Save</button><button id="del">Delete saved</button><button id="imp">Import file</button><button id="more">TradingView scripts…</button></div>
++    <input id="impf" type="file" accept=".pine,.txt,text/plain" hidden>
++    <div id="msg" class="msg"></div>
++    <div class="note">On this chart:</div>
++    <div id="added" class="list"></div>
++    <div class="note">Pine Script is a trademark of TradingView, Inc. These scripts run on the open-source PineTS engine through Vela by LuxAlgo, not on TradingView, so a few built-ins may behave differently or be missing. Scripts from TradingView's public library are other people's code: read them here before you add them. Indicators are for your own research, not advice.</div>
++  </div>
++  <div id="datain" class="pn">
++    <h3>Data source <span>where the NSE candles come from</span></h3>
 +    <div class="seg" id="srcpick"><button data-s="yahoo">Yahoo</button><button data-s="upstox">Upstox</button><button data-s="fyers">Fyers</button></div>
 +    <div id="dstat"></div>
 +    <div id="bk"></div>
-+    <div id="dmsg"></div>
-+    <div class="note">Yahoo Finance is the default and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
-+  </div></aside>
-+  <button id="tab" class="vt hide">Pine Script</button>
-+  <button id="dtab" class="vt hide">Data source</button>
++    <div id="dmsg" class="msg"></div>
++    <div class="note">This choice is for NSE symbols. Crypto symbols (Binance, Coinbase, Hyperliquid) stream straight from the exchange into your browser and need no key. Yahoo Finance is the default for NSE and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
++  </div>
 +</div>
++
++<div id="ind"><div class="dlg" role="dialog" aria-label="Indicators, metrics, and strategies">
++  <div class="hd"><h2>Indicators, metrics, and strategies</h2><button class="xx" id="indx" aria-label="Close">×</button></div>
++  <div class="sr"><input id="indq" type="text" placeholder="Search here, or paste a TradingView script link" autocomplete="off" spellcheck="false"></div>
++  <div class="bd">
++    <div class="nv" id="indnav"></div>
++    <div class="mn"><div class="chips" id="indchips"></div><div class="ls" id="indls"></div></div>
++  </div>
++  <div class="ft" id="indft"></div>
++</div></div>
++
++<div id="rbar">
++  <b style="font-size:12px">Replay</b>
++  <select id="rfrom"><option value="86400000">1 day back</option><option value="259200000" selected>3 days back</option><option value="604800000">1 week back</option><option value="2592000000">1 month back</option></select>
++  <button id="rstart" class="go">Start</button><button id="rplay" disabled>Play</button><button id="rstep" disabled>Step</button>
++  <select id="rspeed"><option value="1000">1x</option><option value="500">2x</option><option value="200">5x</option><option value="100">10x</option></select>
++  <button id="rstop" disabled>Stop</button><span class="st" id="rst"></span><button id="rx" aria-label="Close" title="Close">×</button>
++</div>
++
 +<script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
 +<script>
 +const $ = id => document.getElementById(id);
-+const TFS = ["1", "5", "15", "60", "1D"];
-+// ---- which source the candles come from: Yahoo unless you pick a broker under Data source ----
++const LS = {get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
++// NSE has these five timeframes (the server cannot give more); the menu also lists the ones crypto uses, and dims them for NSE symbols.
++const TFS = ["1", "5", "15", "60", "1D"], MENU_TFS = ["1", "3", "5", "15", "30", "60", "240", "1D", "1W"];
++const THEME_KEY = "velax.theme";
++let THEME = localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
++document.documentElement.dataset.theme = THEME;
++// ---- which source the NSE candles come from: Yahoo unless you pick a broker under Data source ----
 +const SOURCES = ["yahoo", "upstox", "fyers"], SRC_KEY = "velax.source";
 +let SOURCE = SOURCES.includes(localStorage.getItem(SRC_KEY)) ? localStorage.getItem(SRC_KEY) : "yahoo";
-+let LAST = {source: "yahoo", warn: ""};                    // what the latest candle request really used
++let LAST = {source: "yahoo", warn: ""};                    // what the latest NSE candle request really used
 +const onData = d => { LAST = {source: d.source || "yahoo", warn: d.warn || ""}; if (window.dataUi) window.dataUi(); };
++let ws = null, W = null;                                   // the workspace, and the latest widget context Vela handed us
 +
-+// ---- the candles: this app's own server fetches them (Yahoo, Upstox or Fyers) and Vela asks for them like any data source ----
++// ---- the NSE candles: this app's own server fetches them (Yahoo, Upstox or Fyers) and Vela asks for them like any data source ----
 +const NSE = {
 +  async getBars(ticker, tf, range) {
 +    const d = await (await fetch(`/api/velax/bars?sym=${encodeURIComponent(ticker)}&tf=${encodeURIComponent(tf)}&source=${SOURCE}`)).json();
@@ -1885,12 +2134,54 @@ index 0000000..f5dfb17
 +const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } };
 +const putSaved = o => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) {} };
 +function fillLib() {
-+  const s = saved();
-+  $("lib").innerHTML = '<option value="">Pick a script: examples and your saved ones</option><optgroup label="Examples">' +
-+    EXAMPLES.map((e, i) => `<option value="e${i}">${e.name}</option>`).join("") + '</optgroup>' +
-+    (Object.keys(s).length ? '<optgroup label="Saved">' + Object.keys(s).map(k => `<option value="s:${k.replace(/"/g, "&quot;")}">${k.replace(/</g, "&lt;")}</option>`).join("") + '</optgroup>' : "");
++  const s = saved(), el = $("lib");
++  el.textContent = "";
++  const add = (parent, v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; parent.appendChild(o); };
++  add(el, "", "Pick a script: examples and your saved ones");
++  const g1 = document.createElement("optgroup"); g1.label = "Examples"; el.appendChild(g1);
++  EXAMPLES.forEach((e, i) => add(g1, "e" + i, e.name));
++  if (Object.keys(s).length) { const g2 = document.createElement("optgroup"); g2.label = "Saved"; el.appendChild(g2); Object.keys(s).forEach(k => add(g2, "s:" + k, k)); }
 +}
-+const say = (t, cls = "") => { $("msg").textContent = t; $("msg").className = cls; };
++const say = (t, cls = "") => { $("msg").textContent = t; $("msg").className = "msg " + cls; };
++const errText = e => {
++  const m = String((e && (e.message || e)) || "It did not work."), lib = /imports? "([^"]+)"/.exec(m);
++  if (lib) return `This script uses the TradingView library ${lib[1]}, which cannot be loaded here.`;
++  if (/No volume is provided/i.test(m)) return "This script needs trading volume and this symbol has none (indexes have no volume). Try a stock or a crypto pair.";
++  return m;
++};
++const titleOf = (src, fb) => { const m = /(?:indicator|strategy|study)\s*\(\s*(?:title\s*=\s*)?["']([^"']+)["']/.exec(src); return (m && m[1]) || fb || "Script"; };
++
++// ---- scripts added to a chart: kept per chart so a reload or a saved layout brings them back ----
++const MINE = {};                                           // chart cell id -> [{id, name, src, seen}]
++const cellId = () => { const c = ws && ws.active; return (c && (c.id || c.cellId || c.name)) || "c1"; };
++async function addScript(name, src) {
++  const chart = ws.chart, cid = cellId();
++  const r = await chart.runIndicator(src);
++  if (!r.ok) return {ok: false, error: errText(r.error)};
++  const id = r.handle && r.handle.id;
++  (MINE[cid] = MINE[cid] || []).push({id, name, src, seen: true});
++  try { ws.markStateDirty && ws.markStateDirty(); } catch (e) {}
++  return {ok: true, id, handle: r.handle};
++}
++function chartInds() {                                     // a Pine script's own handle is titled just "Indicator": show the name it was added under
++  try { const mine = MINE[cellId()] || []; return ws.chart.indicators().map(h => ({id: h.id, title: (mine.find(x => x.id === h.id) || {}).name || h.title || h.name || h.id, h})); } catch (e) { return []; }
++}
++function removeInd(it) {
++  try { it.h.remove(); } catch (e) { try { ws.chart.removeIndicator(it.id); } catch (e2) {} }
++  const a = MINE[cellId()]; if (a) { const i = a.findIndex(x => x.id === it.id); if (i >= 0) a.splice(i, 1); }
++  try { ws.markStateDirty && ws.markStateDirty(); } catch (e) {}
++}
++function drawOnChart(el, after) {
++  const list = chartInds().filter(i => !/^volume$/i.test(i.title));
++  el.textContent = "";
++  if (!list.length) { const d = document.createElement("div"); d.style.cssText = "color:var(--mut);border-style:dashed"; d.textContent = "Nothing on this chart yet."; el.appendChild(d); return; }
++  list.forEach(i => {
++    const row = document.createElement("div"), b = document.createElement("b"), x = document.createElement("button");
++    b.textContent = i.title; x.textContent = "Remove";
++    x.onclick = () => { removeInd(i); drawOnChart(el, after); if (after) after(); };
++    row.append(b, x); el.appendChild(row);
++  });
++}
 +
 +// ---- Data source panel: pick Yahoo / Upstox / Fyers and keep the broker keys. The keys go to this app's server (POST) and are never sent back ----
 +const BK = {
@@ -1899,9 +2190,14 @@ index 0000000..f5dfb17
 +  fyers: {name: "Fyers", fields: [["app_id", "App ID (looks like ABCD1234-100)"], ["secret_id", "Secret ID", 1], ["redirect_uri", "Redirect URL"], ["access_token", "Access token (optional: if you already have one, paste it here instead of logging in)", 1]],
 +    help: uri => `<b>Set up once</b><br>1. In the FYERS API dashboard (myapi.fyers.in), create an app.<br>2. Give the app this exact redirect URL: <code>${uri}</code><br>3. Paste its App ID and Secret ID below, press <b>Save</b>, then <b>Log in</b>.<br>Already have an access token? Paste it with the App ID and press Save, no login needed.`}
 +};
-+function dataPanel(ws, hide) {
++const curSymbol = () => { try { return (ws.chart.market.symbol || "").toString(); } catch (e) { return ""; } };
++const curProvider = () => { try { const r = ws.chart.data.resolve(curSymbol()); return r && r.provider ? String(r.provider).toLowerCase() : ""; } catch (e) { return ""; } };
++function dataPanel(R) {
++  // Vela builds a panel away from the page and attaches it later, so every lookup here goes through the panel's own element (R)
++  const $ = id => R.querySelector("#" + id);
++  const document = {querySelector: s => R.querySelector(s), querySelectorAll: s => R.querySelectorAll(s), createElement: t => window.document.createElement(t)};
 +  let ST = null, stErr = "", wait = 0;
-+  const say = (t, cls = "") => { $("dmsg").textContent = t; $("dmsg").className = cls; };
++  const say = (t, cls = "") => { $("dmsg").textContent = t; $("dmsg").className = "msg " + cls; };
 +  const api = async (url, body) => {
 +    try {
 +      const r = await fetch(url, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : undefined);
@@ -1915,9 +2211,10 @@ index 0000000..f5dfb17
 +    if (d.error) { ST = null; stErr = d.error; } else { ST = d.brokers; stErr = ""; }
 +  }
 +  function status() {
-+    const el = $("dstat"), nm = SOURCE === "yahoo" ? "Yahoo Finance" : BK[SOURCE].name;
++    const el = $("dstat"), nm = SOURCE === "yahoo" ? "Yahoo Finance" : BK[SOURCE].name, prov = curProvider();
 +    let t, cls = "";
-+    if (SOURCE === "yahoo") t = "The chart uses Yahoo Finance candles (the default). Nothing to set up.";
++    if (prov && prov !== "nse") t = `This chart is ${curSymbol()}, a crypto symbol: its candles stream straight from ${prov[0].toUpperCase() + prov.slice(1)} in your browser. The choice below applies to NSE symbols.`;
++    else if (SOURCE === "yahoo") t = "The chart uses Yahoo Finance candles (the default). Nothing to set up.";
 +    else if (LAST.warn) { t = LAST.warn; cls = "warn"; }
 +    else if (LAST.source === SOURCE) { t = `The chart is using ${nm} candles.`; cls = "ok"; }
 +    else if (ST && ST[SOURCE].saved.access_token && !ST[SOURCE].bad) t = `A ${nm} token is saved (${when(ST[SOURCE].token_time)}). Candles will come from ${nm}.`;
@@ -1925,14 +2222,12 @@ index 0000000..f5dfb17
 +    else t = ST && ST[SOURCE].bad ? ST[SOURCE].bad : `${nm} is not connected yet, so the chart shows Yahoo until you connect it.`;
 +    el.textContent = stErr && SOURCE !== "yahoo" ? stErr : t;
 +    el.className = stErr && SOURCE !== "yahoo" ? "bad" : cls;
-+    $("dtab").textContent = "Data: " + (LAST.warn ? "Yahoo (fallback)" : LAST.source === "yahoo" ? "Yahoo" : BK[LAST.source].name);
 +    document.querySelectorAll("#srcpick button").forEach(b => b.classList.toggle("on", b.dataset.s === SOURCE));
 +  }
 +  window.dataUi = status;
-+  $("dclose").onclick = hide;
 +  function form() {
 +    const box = $("bk");
-+    box.innerHTML = "";
++    box.textContent = "";
 +    if (SOURCE === "yahoo") return;
 +    const b = SOURCE, c = BK[b], s = ST && ST[b];
 +    if (!s) return;
@@ -1970,7 +2265,7 @@ index 0000000..f5dfb17
 +      const r = await api("/api/velax/broker/login?broker=" + b);
 +      if (r.error) return say(r.error, "bad");
 +      window.open(r.url, "_blank", "noopener");
-+      $("dmsg").className = "";
++      $("dmsg").className = "msg";
 +      $("dmsg").innerHTML = `Log in to ${nm} in the page that just opened. If nothing opened, <a target="_blank" rel="noopener">click here</a>. This panel updates when you are done.`;
 +      $("dmsg").querySelector("a").href = r.url;
 +      const before = ST[b].token_time || 0, mine = ++wait;
@@ -2002,10 +2297,6 @@ index 0000000..f5dfb17
 +      refresh();
 +    }
 +  }
-+  // make the chart ask for its candles again
-+  const refresh = () => {
-+    try { const m = ws.getMarket ? ws.getMarket() : null; ws.setMarket(m || {symbol: "NSE:NIFTY", timeframe: "5"}); } catch (e) {}
-+  };
 +  document.querySelectorAll("#srcpick button").forEach(b => b.onclick = async () => {
 +    SOURCE = b.dataset.s; localStorage.setItem(SRC_KEY, SOURCE); LAST = {source: SOURCE === "yahoo" ? "yahoo" : LAST.source, warn: ""};
 +    say(""); await load(); form(); status();
@@ -2013,20 +2304,369 @@ index 0000000..f5dfb17
 +  });
 +  load().then(() => { form(); status(); });
 +  status();
++  return {status};
++}
++// make every chart ask for its candles again
++function refresh() { try { ws.cells().forEach(c => c.chart.setMarket({force: true})); } catch (e) { try { ws.chart.setMarket({force: true}); } catch (e2) {} } }
++
++// ---- Watchlist: your own list of NSE and crypto symbols with the latest price; a click loads it on the chart ----
++const WL_KEY = "velax.watch";
++const WL_DEFAULT = {nse: ["NIFTY", "BANKNIFTY", "NIFTYIT", "SENSEX", "RELIANCE", "HDFCBANK", "TCS", "INFY", "ICICIBANK", "SBIN"], crypto: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"]};
++function watchPanel(body) {
++  let tab = "nse", names = {}, quotes = {}, timer = 0;
++  const wl = () => { const v = LS.get(WL_KEY, null); return v && Array.isArray(v.nse) && Array.isArray(v.crypto) ? v : JSON.parse(JSON.stringify(WL_DEFAULT)); };
++  const root = document.createElement("div");
++  root.className = "pn wl";
++  root.innerHTML = `<div class="top"><div class="seg"><button data-t="nse">NSE</button><button data-t="crypto">Crypto</button></div>
++    <div class="row" style="flex-wrap:nowrap"><input type="text" id="wladd" list="wldl" placeholder="Add a symbol, then Enter" autocomplete="off" spellcheck="false"><button id="wlcur" title="Add the symbol on the chart">+ Chart</button></div><datalist id="wldl"></datalist></div><div class="items"></div><div class="note" style="padding:6px 12px">NSE prices come from the source chosen under Data source (daily candles; the last close during the day). Crypto prices come from Binance's public market data. Not investment advice.</div>`;
++  body.appendChild(root);
++  const items = root.querySelector(".items");
++  const symOf = s => (tab === "nse" ? "NSE:" : "BINANCE:") + s;
++  const same = s => { const c = curSymbol().toUpperCase(); return c === symOf(s).toUpperCase() || c === s.toUpperCase(); };
++  const fmt = n => n == null || !isFinite(n) ? "—" : n >= 1000 ? n.toLocaleString("en-IN", {maximumFractionDigits: 2}) : n >= 1 ? n.toFixed(2) : n.toPrecision(3);
++  function draw() {
++    root.querySelectorAll(".seg button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
++    items.textContent = "";
++    const list = wl()[tab];
++    if (!list.length) { const d = document.createElement("div"); d.className = "note"; d.style.padding = "10px 12px"; d.textContent = "Empty. Add a symbol above."; items.appendChild(d); }
++    list.forEach(s => {
++      const q = quotes[tab + ":" + s], row = document.createElement("div");
++      row.className = "it" + (same(s) ? " cur" : "");
++      row.innerHTML = `<div class="nm"><b></b><span></span></div><div class="px"><span></span><i></i></div><button class="x" title="Remove">×</button>`;
++      row.querySelector("b").textContent = s;
++      row.querySelector(".nm span").textContent = names[s] || (tab === "crypto" ? "Binance spot" : "NSE");
++      row.querySelector(".px span").textContent = q ? fmt(q.p) : "…";
++      const i = row.querySelector(".px i");
++      if (q && q.c != null) { i.textContent = (q.c >= 0 ? "+" : "") + q.c.toFixed(2) + "%"; i.className = q.c >= 0 ? "up" : "down"; }
++      row.onclick = e => { if (e.target.classList.contains("x")) return; try { ws.active.setSymbol(symOf(s)); } catch (er) { try { ws.chart.setMarket({symbol: symOf(s)}); } catch (er2) {} } setTimeout(draw, 400); };
++      row.querySelector(".x").onclick = () => { const v = wl(); v[tab] = v[tab].filter(x => x !== s); LS.set(WL_KEY, v); draw(); };
++      items.appendChild(row);
++    });
++  }
++  async function quoteNse(list) {
++    let i = 0;
++    const one = async () => {
++      while (i < list.length) {
++        const s = list[i++];
++        try {
++          const d = await (await fetch(`/api/velax/bars?sym=${encodeURIComponent(s)}&tf=1D&source=${SOURCE}`)).json();
++          const b = d.bars || [];
++          if (b.length) { const last = b[b.length - 1][4], prev = b.length > 1 ? b[b.length - 2][4] : null; quotes["nse:" + s] = {p: last, c: prev ? (last / prev - 1) * 100 : null}; if (d.name) names[s] = d.name; }
++        } catch (e) {}
++        draw();
++      }
++    };
++    await Promise.all([one(), one(), one()]);
++  }
++  async function quoteCrypto(list) {
++    if (!list.length) return;
++    const qs = encodeURIComponent(JSON.stringify(list));
++    for (const host of ["https://data-api.binance.vision", "https://api.binance.com"]) {
++      try {
++        const r = await fetch(`${host}/api/v3/ticker/24hr?symbols=${qs}`);
++        if (!r.ok) continue;
++        (await r.json()).forEach(t => { quotes["crypto:" + t.symbol] = {p: +t.lastPrice, c: +t.priceChangePercent}; });
++        break;
++      } catch (e) {}
++    }
++    draw();
++  }
++  const reload = async () => { const l = wl()[tab]; if (tab === "nse") await quoteNse(l); else await quoteCrypto(l); };
++  const add = s => {
++    s = (s || "").trim().toUpperCase().replace(/^(NSE|BINANCE):/, "");
++    if (!/^[A-Z0-9&\-_.^]{1,24}$/.test(s)) return;
++    const v = wl(); if (!v[tab].includes(s)) { v[tab].push(s); LS.set(WL_KEY, v); }
++    draw(); reload();
++  };
++  root.querySelectorAll(".seg button").forEach(b => b.onclick = () => { tab = b.dataset.t; fillList(); draw(); reload(); });
++  root.querySelector("#wladd").onkeydown = e => { if (e.key === "Enter") { add(e.target.value); e.target.value = ""; } };
++  root.querySelector("#wlcur").onclick = () => { const m = /^(?:(\w+):)?(.+)$/.exec(curSymbol()); if (!m) return; const crypto = m[1] && m[1].toLowerCase() !== "nse"; tab = crypto ? "crypto" : "nse"; add(m[2]); };
++  async function fillList() {
++    const dl = root.querySelector("#wldl"); dl.textContent = "";
++    if (tab !== "nse") return;
++    try { (await (await fetch("/api/velax/symbols")).json()).symbols.slice(0, 600).forEach(s => { names[s.s] = s.n; const o = document.createElement("option"); o.value = s.s; o.label = s.n; dl.appendChild(o); }); draw(); } catch (e) {}
++  }
++  fillList(); draw();
++  return {open() { draw(); reload(); clearInterval(timer); timer = setInterval(() => { if (!root.isConnected || !root.offsetParent) { clearInterval(timer); return; } reload(); }, 60000); }};
++}
++
++// ---- Layouts: save the whole chart set-up (symbols, indicators, drawings, layout) under a name and switch between them ----
++const LAY_KEY = "velax.layouts";
++function layoutsPanel(body) {
++  const root = document.createElement("div");
++  root.className = "pn";
++  root.innerHTML = `<h3>Layouts <span>saved in this browser</span></h3><div class="row" style="flex-wrap:nowrap"><input type="text" id="lyn" placeholder="Name for the current set-up"><button class="go" id="lys">Save</button></div><div id="lym" class="msg"></div><div class="list" id="lyl" style="max-height:none"></div><div class="note">A layout keeps the chart grid, symbols, timeframes, indicators (including Pine scripts added here) and drawings. Loading one replaces what is on screen now.</div>`;
++  body.appendChild(root);
++  const m = (t, c = "") => { root.querySelector("#lym").textContent = t; root.querySelector("#lym").className = "msg " + c; };
++  function draw() {
++    const all = LS.get(LAY_KEY, {}), l = root.querySelector("#lyl"); l.textContent = "";
++    const names = Object.keys(all);
++    if (!names.length) { const d = document.createElement("div"); d.style.cssText = "color:var(--mut);border-style:dashed"; d.textContent = "No saved layouts yet."; l.appendChild(d); }
++    names.forEach(n => {
++      const r = document.createElement("div"), b = document.createElement("b"), ld = document.createElement("button"), x = document.createElement("button");
++      b.textContent = n; ld.textContent = "Load"; x.textContent = "Delete";
++      ld.onclick = () => { try { ws.applyState(JSON.parse(all[n])); m(`Loaded “${n}”.`, "ok"); } catch (e) { m("That layout could not be loaded: " + errText(e), "bad"); } };
++      x.onclick = () => { const a = LS.get(LAY_KEY, {}); delete a[n]; LS.set(LAY_KEY, a); draw(); m(`Deleted “${n}”.`, "ok"); };
++      r.append(b, ld, x); l.appendChild(r);
++    });
++  }
++  root.querySelector("#lys").onclick = () => {
++    const n = root.querySelector("#lyn").value.trim();
++    if (!n) return m("Type a name first.", "bad");
++    try { const a = LS.get(LAY_KEY, {}); a[n] = JSON.stringify(ws.getState()); LS.set(LAY_KEY, a); root.querySelector("#lyn").value = ""; draw(); m(`Saved “${n}”.`, "ok"); }
++    catch (e) { m("Could not save: " + errText(e), "bad"); }
++  };
++  draw();
++  return {open: draw};
++}
++function aboutPanel(body) {
++  const root = document.createElement("div");
++  root.className = "pn";
++  root.innerHTML = `<h3>About this chart</h3>
++  <div class="help"><b>Markets.</b> NSE stocks and indices (Yahoo by default, Upstox or Fyers optional) and crypto from Binance, Coinbase and Hyperliquid, which need no key. Type a letter on the chart to search; <b>BINANCE:BTCUSDT</b>, <b>COINBASE:BTC-USD</b> and <b>NSE:RELIANCE</b> pick a venue.</div>
++  <div class="help"><b>Toolbar.</b> Watchlist, Indicators (also the <b>/</b> key), Pine Editor, Data source and Layouts are on the right. The topbar has the chart grid picker (1, 2, 4 or 8 charts), Replay and Alerts. Drawing tools are on the left.</div>
++  <div class="help"><b>Indicators.</b> TradingView's own built-in scripts are fetched from TradingView's public script service when you pick them and run here by the open-source PineTS engine, so a few may differ from TradingView or fail; the dialog tells you when one does.</div>
++  <div class="note">Chart: Vela by LuxAlgo (Apache-2.0). Pine engine: PineTS and vela-pinets (AGPL-3.0). The toolbar layout follows the open-source TradeX project. TradingView and Pine Script are trademarks of TradingView, Inc.; this page is not affiliated with or endorsed by them. Candles can trail the exchange. Everything here is for your own research, not investment advice.</div>`;
++  body.appendChild(root);
++  return {};
++}
++
++// ---- Indicators dialog (opens from the topbar button, the toolbar, or the / key) ----
++const FAV_KEY = "velax.favs";
++const DLG = {sec: "tv", chip: "study", q: "", tv: null, tvErr: "", native: null, comm: {q: "", rows: null, err: "", busy: 0}, timer: 0};
++const SECS = [["PERSONAL"], ["fav", "Favorites"], ["mine", "My scripts"], ["chart", "On chart"], ["BUILT-IN"], ["tv", "TradingView technicals"], ["native", "Vela native"], ["COMMUNITY"], ["comm", "TradingView search"]];
++// TradingView built-ins that did not run in this chart's engine when every one was tried (Dec 2026, on NIFTY and RELIANCE): shown dimmed, with why.
++const LIBS = ["STD;24h%Volume", "STD;Aroon_Oscillator", "STD;Auto%1Fib%1Extension%1", "STD;Auto%1Fib%1Retracement%1", "STD;Auto%1Pitchfork", "STD;Chandelier_Exit", "STD;Kaufmans_Adaptive_Moving_Average", "STD;Net%1Volume", "STD;Performance", "STD;Price_Momentum_Oscillator", "STD;Prings_Special_K", "STD;Relative%1Volume%1at%1Time", "STD;Technical%1Ratings", "STD;Technical%1Ratings%1Strategy", "STD;Ulcer_Index", "STD;UP_DOWN_Volume", "STD;Zig_Zag"];
++const TV_NO = {};
++LIBS.forEach(i => TV_NO[i] = "Needs a TradingView library, which cannot be loaded here");
++["STD;Auto_Key_Levels", "STD;Auto_Trend_Detector"].forEach(i => TV_NO[i] = "Protected: TradingView keeps its code private");
++Object.assign(TV_NO, {"STD;Multi-Time%Period%Charts": "Does not run on this engine yet", "STD;Open%Interest": "Needs futures open-interest data, which this chart does not have", "STD;Rob%1Booker%1ADX%1Breakout%1Strategy": "Does not run on this engine yet", "STD;Seasonality": "Does not run on this engine yet"});
++const favs = () => LS.get(FAV_KEY, []);
++const ftext = (t, cls = "") => { $("indft").textContent = t; $("indft").className = "ft " + cls; };
++async function tvList() {
++  if (DLG.tv) return DLG.tv;
++  try {
++    const d = await (await fetch("/api/velax/tv/list")).json();
++    if (d.error) { DLG.tvErr = d.error; return null; }
++    DLG.tv = d.scripts; DLG.tvErr = ""; return DLG.tv;
++  } catch (e) { DLG.tvErr = "The app did not answer."; return null; }
++}
++async function nativeList() {
++  if (DLG.native) return DLG.native;
++  try { DLG.native = (await ws.chart.availableNativeIndicators()).filter(n => n.supported); } catch (e) { DLG.native = []; }
++  return DLG.native;
++}
++async function pick(row) {
++  if (row.no) return ftext(`${row.name}: ${row.no}.`, "bad");
++  try {
++    if (row.t === "native") {
++      ftext(`Adding ${row.name}…`);
++      W && W.addNativeIndicator ? W.addNativeIndicator(row.type) : ws.chart.addNativeIndicator(row.type);
++      ftext(`Added ${row.name}.`, "ok");
++    } else if (row.t === "script") {                       // a saved script or an example: the code is already here
++      ftext(`Adding ${row.name}…`);
++      const r = await addScript(row.name, row.src);
++      ftext(r.ok ? `Added ${row.name}.` : `${row.name}: ${r.error}`, r.ok ? "ok" : "bad");
++    } else if (row.t === "tv" || row.t === "comm") {
++      ftext(`Getting ${row.name} from TradingView…`);
++      const d = await (await fetch("/api/velax/tv/source?id=" + encodeURIComponent(row.id))).json();
++      if (d.error) return ftext(d.error, "bad");
++      if (row.t === "comm") {                              // somebody else's code: show it first, the person adds it
++        openPine(row.name, d.source, `Community script by ${row.author || "an unknown author"} from TradingView. Read the code, then press Add to chart.`);
++        return closeInd();
++      }
++      const r = await addScript(row.name, d.source);
++      ftext(r.ok ? `Added ${row.name}.` : `${row.name} did not run here: ${r.error}`, r.ok ? "ok" : "bad");
++    }
++  } catch (e) { ftext(errText(e), "bad"); }
++  if (DLG.sec === "chart") renderInd(); else { const em = document.querySelector("#indnav a em"); if (em) em.textContent = String(chartInds().filter(i => !/^volume$/i.test(i.title)).length); }
++}
++function openPine(name, src, note) {
++  $("src").value = src; $("nm").value = ""; say(note || "");
++  try { W && W.togglePanel("velax.pine", true); } catch (e) {}
++}
++async function renderInd() {
++  const nav = $("indnav"), ls = $("indls"), chips = $("indchips"), q = DLG.q.trim().toLowerCase(), isLink = /^https?:\/\//i.test(DLG.q.trim());
++  nav.textContent = "";
++  SECS.forEach(s => {
++    if (s.length === 1) { const h = document.createElement("h6"); h.textContent = s[0]; nav.appendChild(h); return; }
++    const a = document.createElement("a"); a.textContent = s[1]; if (DLG.sec === s[0]) a.className = "on";
++    if (s[0] === "chart") { const em = document.createElement("em"); em.textContent = String(chartInds().filter(i => !/^volume$/i.test(i.title)).length); a.appendChild(em); }
++    a.onclick = () => { DLG.sec = s[0]; renderInd(); };
++    nav.appendChild(a);
++  });
++  chips.textContent = "";
++  if (DLG.sec === "tv") ["study", "strategy"].forEach(k => { const b = document.createElement("button"); b.textContent = k === "study" ? "Indicators" : "Strategies"; if (DLG.chip === k) b.className = "on"; b.onclick = () => { DLG.chip = k; renderInd(); }; chips.appendChild(b); });
++  ls.textContent = "";
++  const empty = t => { const d = document.createElement("div"); d.className = "empty"; d.textContent = t; ls.appendChild(d); };
++  const FAVS = favs(), isFav = k => FAVS.some(f => f.key === k);
++  const show = rows => {
++    if (!rows.length) return empty(q ? "Nothing matches. Press Enter to search TradingView's public scripts." : "Nothing here yet.");
++    rows.forEach(r => {
++      const el = document.createElement("div"); el.className = "rw"; if (r.no) el.style.opacity = ".55";
++      const t = document.createElement("div"); t.className = "t";
++      const b = document.createElement("b"), s = document.createElement("span"); b.textContent = r.name; s.textContent = r.sub || ""; t.append(b, s); el.appendChild(t);
++      if (r.rm) { const x = document.createElement("button"); x.className = "rm"; x.textContent = "Remove"; x.onclick = e => { e.stopPropagation(); r.rm(); renderInd(); }; el.appendChild(x); }
++      else {
++        const st = document.createElement("button"); st.className = "st" + (isFav(r.key) ? " on" : ""); st.textContent = isFav(r.key) ? "★" : "☆"; st.title = "Favorite";
++        st.onclick = e => { e.stopPropagation(); const a = favs(), i = a.findIndex(f => f.key === r.key); if (i >= 0) a.splice(i, 1); else { const c = {...r}; delete c.rm; a.push(c); } LS.set(FAV_KEY, a); renderInd(); };
++        el.appendChild(st); el.onclick = () => pick(r);
++      }
++      ls.appendChild(el);
++    });
++  };
++  const has = r => !q || (r.name + " " + (r.sub || "")).toLowerCase().includes(q);
++  const sec = DLG.sec;
++  if (sec === "fav") return show(FAVS.filter(has));
++  if (sec === "chart") return show(chartInds().filter(i => !/^volume$/i.test(i.title)).map(i => ({name: i.title, sub: "On this chart", rm: () => removeInd(i)})).filter(has));
++  if (sec === "mine") {
++    const s = saved(), rows = Object.keys(s).map(k => ({key: "mine:" + k, t: "script", name: k, sub: "Saved script", src: s[k]}))
++      .concat(EXAMPLES.map(e => ({key: "ex:" + e.name, t: "script", name: e.name, sub: "Example", src: e.code})));
++    return show(rows.filter(has));
++  }
++  if (sec === "native") {
++    empty("Loading…");
++    const n = await nativeList(); if (DLG.sec !== sec) return;
++    ls.textContent = "";
++    return show(n.map(x => ({key: "native:" + x.type, t: "native", type: x.type, name: x.title, sub: "Vela built-in, computed in your browser"})).filter(has));
++  }
++  if (sec === "tv") {
++    empty("Loading TradingView's built-in scripts…");
++    const l = await tvList(); if (DLG.sec !== sec) return;
++    ls.textContent = "";
++    if (!l) { empty(DLG.tvErr + " Pasting a script link above still works if TradingView answers later."); return; }
++    show(l.filter(x => x.kind === DLG.chip).map(x => ({key: "tv:" + x.id, t: "tv", id: x.id, name: x.name, sub: TV_NO[x.id] ? "TradingView · " + TV_NO[x.id] : "TradingView", no: TV_NO[x.id]})).filter(has));
++    const note = document.createElement("div"); note.className = "empty"; note.textContent = "Built-in scripts come from TradingView's public script service the first time you pick them. Protected and invite-only scripts keep their code private, so they cannot run here. Press Enter to search everything."; ls.appendChild(note);
++    return;
++  }
++  if (sec === "comm") {
++    const C = DLG.comm;
++    if (!DLG.q.trim()) return empty("Type a word and press Enter, or paste a TradingView script link (tradingview.com/script/…). Public open-source scripts open in the Pine Editor first so you can read the code before adding it.");
++    if (C.busy) return empty("Searching TradingView…");
++    if (C.err) return empty(C.err);
++    if (!C.rows) return empty("Press Enter to search.");
++    if (!C.rows.length) return empty(C.note || "No public open-source scripts found.");
++    return show(C.rows.map(r => ({key: "comm:" + r.id, t: "comm", id: r.id, name: r.name, author: r.author, sub: `${r.kind === "strategy" ? "Strategy" : "Indicator"} by ${r.author || "unknown"} · ${r.likes || 0} likes · community code`})));
++  }
++}
++async function searchTv() {
++  const text = DLG.q.trim(), C = DLG.comm;
++  if (!text) return;
++  DLG.sec = "comm"; C.busy++; C.err = ""; C.rows = null; C.note = ""; renderInd();
++  try {
++    const url = /^https?:\/\//i.test(text) ? "/api/velax/tv/link?url=" + encodeURIComponent(text) : "/api/velax/tv/search?q=" + encodeURIComponent(text);
++    const d = await (await fetch(url)).json();
++    if (d.error) C.err = d.error; else { C.rows = d.results || []; C.note = d.note || ""; }
++  } catch (e) { C.err = "The app did not answer."; }
++  C.busy--; renderInd();
++}
++function openInd(sec) {
++  if (sec) DLG.sec = sec;
++  $("ind").classList.add("open"); ftext(""); renderInd();
++  setTimeout(() => $("indq").focus(), 30);
++}
++function closeInd() { $("ind").classList.remove("open"); }
++$("indx").onclick = closeInd;
++$("ind").onmousedown = e => { if (e.target === $("ind")) closeInd(); };
++$("indq").oninput = e => { DLG.q = e.target.value; renderInd(); };
++$("indq").onkeydown = e => { if (e.key === "Enter") searchTv(); else if (e.key === "Escape") closeInd(); };
++document.addEventListener("keydown", e => { if (e.key === "Escape" && $("ind").classList.contains("open")) closeInd(); });
++
++// ---- Replay: rewind every chart and walk forward a bar at a time ----
++function replayBar() {
++  const r = () => ws.replay, st = t => $("rst").textContent = t;
++  const sync = () => {
++    let s = {}; try { s = r().state || {}; } catch (e) {}
++    $("rplay").disabled = $("rstep").disabled = $("rstop").disabled = !s.active;
++    $("rplay").textContent = s.playing ? "Pause" : "Play";
++    st(s.active ? (s.cursorTime ? new Date(s.cursorTime).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "") + (s.remaining != null ? " · " + s.remaining + " left" : "") : "");
++  };
++  ["replay:start", "replay:step", "replay:end", "replay:tick"].forEach(ev => { try { r().on(ev, sync); } catch (e) {} });
++  $("rstart").onclick = async () => { try { await r().start({from: Date.now() - +$("rfrom").value}); sync(); } catch (e) { st(errText(e)); } };
++  $("rplay").onclick = () => { try { const s = r().state; if (s.playing) r().pause(); else r().play(+$("rspeed").value); sync(); } catch (e) {} };
++  $("rstep").onclick = () => { try { r().step(); sync(); } catch (e) {} };
++  $("rspeed").onchange = () => { try { if (r().state.playing) r().play(+$("rspeed").value); } catch (e) {} };
++  $("rstop").onclick = () => { try { r().stop(); sync(); } catch (e) {} };
++  $("rx").onclick = () => { try { if (r().state.active) r().stop(); } catch (e) {} $("rbar").classList.remove("open"); };
++}
++
++// ---- Vela plugin hooks: the toolbar, its panels and the indicator dialog. They must be registered before the workspace is built ----
++const ICON = d => `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
++function registerPlugins() {
++  const X = window.VelaX, panels = {};
++  X.registerIcon("vx-list", ICON('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'));
++  X.registerIcon("vx-code", ICON('<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>'));
++  X.registerIcon("vx-data", ICON('<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>'));
++  X.registerIcon("vx-grid", ICON('<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/>'));
++  X.registerIcon("vx-info", ICON('<circle cx="12" cy="12" r="9"/><path d="M12 16v-5M12 8h.01"/>'));
++  X.registerIcon("vx-reload", ICON('<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>'));
++  X.registerIcon("vx-fit", ICON('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'));
++  X.registerIcon("vx-theme", ICON('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'));
++  X.registerIcon("vx-replay", ICON('<path d="M11 19 2 12l9-7zM22 19l-9-7 9-7z"/>'));
++  X.registerIcon("vx-ind", ICON('<path d="M3 17l5-6 4 4 4-7 5 6"/><path d="M3 21h18"/>'));
++
++  const panel = (id, title, icon, width, mount, extra = {}) => X.registerSidePanel({id, title, icon, width, resizable: true, minWidth: 260, maxWidth: 720, ...extra,
++    mount: (ctx, body) => { W = ctx; const h = mount(body, ctx) || {}; return {onChart: () => { W = ctx; }, onOpen: () => { W = ctx; h.open && h.open(); }, destroy() {}}; }});
++  panel("velax.watch", "Watchlist", "vx-list", 310, body => { const p = watchPanel(body); panels.watch = p; return p; }, {order: 5});
++  panel("velax.pine", "Pine Editor", "vx-code", 440, body => {
++    body.appendChild($("pinein"));
++    return {open() { drawOnChart($("added")); }};
++  }, {order: 15, minWidth: 340, maxWidth: 800});
++  panel("velax.data", "Data source", "vx-data", 380, body => { const el = $("datain"); body.appendChild(el); const p = dataPanel(el); return {open() { p.status(); }}; }, {order: 16});
++  panel("velax.layouts", "Layouts", "vx-grid", 320, body => layoutsPanel(body), {order: 17});
++  panel("velax.info", "About", "vx-info", 340, body => aboutPanel(body), {order: 90});
++
++  const act = (id, label, icon, run, extra = {}) => X.registerWidgetAction({id, target: "sidebar", label, icon, run: ctx => { W = ctx; run(ctx); }, ...extra});
++  act("velax.ind", "Indicators ( / )", "vx-ind", () => openInd(), {order: 8});
++  act("velax.reload", "Reload chart data", "vx-reload", () => refresh(), {order: 91});
++  act("velax.fit", "Reset view (frame the full history)", "vx-fit", () => { try { ws.active.resetView(); } catch (e) {} }, {order: 92});
++  act("velax.theme", "Light / dark", "vx-theme", () => setTheme(THEME === "dark" ? "light" : "dark"), {order: 93});
++  // the topbar's Indicators button (and the / key) opens this dialog instead of Vela's own picker
++  X.registerWidgetAction({id: "indicators", target: "topbar", align: "left", label: "Indicators", icon: "indicators", run: ctx => { W = ctx; openInd(); }});
++  X.registerWidgetAction({id: "velax.replay", target: "topbar", label: "Replay", icon: "vx-replay", iconOnly: true, run: ctx => { W = ctx; $("rbar").classList.toggle("open"); }});
++  X.registerStatePersistence({key: "velax.scripts", scope: "cell",
++    serialize(ctx) {
++      const live = new Set(ctx.chart.indicators().map(h => h.id)), a = MINE[ctx.cellId] || [];
++      a.forEach(x => { if (live.has(x.id)) x.seen = true; });
++      MINE[ctx.cellId] = a.filter(x => live.has(x.id) || !x.seen);      // one it has seen and is gone was removed by the person
++      return MINE[ctx.cellId].length ? MINE[ctx.cellId].map(x => ({id: x.id, name: x.name, script: x.src})) : undefined;
++    },
++    restore(p, ctx) {
++      if (!Array.isArray(p)) return;
++      p.slice(0, 40).forEach(e => {
++        if (!e || typeof e.script !== "string" || e.script.length > 300000) return;
++        const name = String(e.name || "Script").slice(0, 80), id = typeof e.id === "string" && /^[\w.-]{1,40}$/.test(e.id) ? e.id : undefined;
++        (MINE[ctx.cellId] = MINE[ctx.cellId] || []).push({id, name, src: e.script, seen: false});
++        ctx.addIndicator({name, script: e.script, language: "pine", id});
++      });
++    }});
++}
++function setTheme(t) {
++  THEME = t; localStorage.setItem(THEME_KEY, t); document.documentElement.dataset.theme = t;
++  try { ws.setTheme(t); } catch (e) {}
 +}
 +
 +function start() {
 +  if (window.__velaxMissing || !window.VelaX) {
-+    $("boot").innerHTML = "The chart library is not installed yet.<br>Run <code>install-velax.bat</code> in the app folder once (needs Node.js), then reload this tab.";
++    $("boot").textContent = "";
++    $("boot").insertAdjacentHTML("beforeend", "The chart library is not installed yet.<br>Run <code>install-velax.bat</code> in the app folder once (needs Node.js), then reload this tab.");
 +    return;
 +  }
-+  let ws;
++  const X = window.VelaX;
++  if (!X.registerSidePanel || !X.BinanceProvider) {
++    $("boot").textContent = "";
++    $("boot").insertAdjacentHTML("beforeend", "The chart library is out of date for this page.<br>Run <code>install-velax.bat</code> again, then reload this tab.");
++    return;
++  }
++  try { localStorage.removeItem("velax-workspace"); } catch (e) {}                   // the one-chart layout's saved state; this version keeps its own below
 +  try {
-+    ws = new VelaX.VelaWorkspace("#chart", {
-+      layout: false, symbol: "NSE:NIFTY", timeframe: "5", theme: "light", live: true, timezone: "Asia/Kolkata", timeframes: TFS,
-+      providers: {nse: () => NSE}, engines: {pine: () => new VelaX.PineWorkerEngine()},
-+      indicators: EXAMPLES.map(e => ({name: e.name, script: e.code, enabled: false})),
-+      persist: "velax-workspace"
++    registerPlugins();
++    ws = new X.VelaWorkspace("#chart", {
++      layout: "1", symbol: "NSE:NIFTY", timeframe: "5", theme: THEME, live: true, timezone: "Asia/Kolkata", timeframes: MENU_TFS,
++      providers: {nse: () => NSE, binance: () => new X.BinanceProvider(), coinbase: () => new X.CoinbaseProvider(), hyperliquid: () => new X.HyperliquidProvider()},
++      engines: {pine: () => new X.PineWorkerEngine()},
++      sidebar: {top: ["velax.watch", "velax.ind", "velax.pine", "velax.data", "velax.layouts"], bottom: ["objects", "dataWindow", "|", "velax.fit", "velax.reload", "velax.theme", "velax.info"]},
++      persist: "velax-workspace-2"
 +    });
 +  } catch (e) {
 +    $("boot").textContent = "The chart could not start: " + (e && e.message || e);
@@ -2034,30 +2674,7 @@ index 0000000..f5dfb17
 +  }
 +  window.velax = ws;
 +  $("boot").remove();
-+  $("tab").classList.remove("hide");
-+  $("dtab").classList.remove("hide");
-+
-+  const added = [];
-+  const drawAdded = () => {
-+    $("added").innerHTML = added.length ? "" : '<div style="color:#6b7487;border-style:dashed">Nothing added from here yet.</div>';
-+    added.forEach((a, i) => {
-+      const row = document.createElement("div");
-+      row.innerHTML = `<b></b><button>Remove</button>`;
-+      row.querySelector("b").textContent = a.title;
-+      row.querySelector("button").onclick = () => { try { a.handle.remove(); } catch (e) {} added.splice(i, 1); drawAdded(); };
-+      $("added").appendChild(row);
-+    });
-+  };
-+  drawAdded();
-+  const drawer = id => {                                  // one side panel open at a time; their buttons hide while one is open
-+    ["pine", "data"].forEach(k => $(k).classList.toggle("open", k === id));
-+    ["tab", "dtab"].forEach(k => $(k).classList.toggle("hide", !!id));
-+    setTimeout(() => window.dispatchEvent(new Event("resize")), 180);
-+  };
-+  $("tab").onclick = () => drawer("pine");
-+  $("dtab").onclick = () => drawer("data");
-+  $("close").onclick = () => drawer(null);
-+  dataPanel(ws, () => drawer(null));
++  replayBar();
 +  $("lib").onchange = () => {
 +    const v = $("lib").value; if (!v) return;
 +    if (v[0] === "e") { const e = EXAMPLES[+v.slice(1)]; $("src").value = e.code; $("nm").value = ""; }
@@ -2068,18 +2685,9 @@ index 0000000..f5dfb17
 +    const src = $("src").value.trim();
 +    if (!src) return say("Paste or pick a script first.", "bad");
 +    say("Running…");
-+    try {
-+      const r = await ws.chart.runIndicator(src);
-+      if (r.ok) {
-+        const m = /(?:indicator|strategy)\s*\(\s*["']([^"']+)["']/.exec(src);
-+        const title = (m && m[1]) || (r.handle && r.handle.title) || "Script";
-+        added.push({title, handle: r.handle});
-+        drawAdded();
-+        say("Added: " + title, "ok");
-+      } else {
-+        say(String((r.error && (r.error.message || r.error)) || "The script did not run."), "bad");
-+      }
-+    } catch (e) { say(String(e && e.message || e), "bad"); }
++    const r = await addScript(titleOf(src, $("nm").value.trim()), src).catch(e => ({ok: false, error: errText(e)}));
++    say(r.ok ? "Added: " + titleOf(src) : r.error, r.ok ? "ok" : "bad");
++    drawOnChart($("added"));
 +  };
 +  $("save").onclick = () => {
 +    const src = $("src").value.trim(), nm = $("nm").value.trim();
@@ -2092,6 +2700,13 @@ index 0000000..f5dfb17
 +    if (!nm || !(nm in s)) return say("Pick one of your saved scripts first.", "bad");
 +    delete s[nm]; putSaved(s); fillLib(); $("nm").value = ""; say(`Deleted “${nm}”.`, "ok");
 +  };
++  $("imp").onclick = () => $("impf").click();
++  $("impf").onchange = async e => {
++    const f = e.target.files && e.target.files[0]; if (!f) return;
++    if (f.size > 400000) { say("That file is too big for a Pine script.", "bad"); return; }
++    $("src").value = await f.text(); $("nm").value = f.name.replace(/\.[^.]+$/, ""); say("Loaded " + f.name + ". Read it, then press Add to chart."); e.target.value = "";
++  };
++  $("more").onclick = () => openInd("comm");
 +}
 +fillLib();
 +start();

@@ -1,4 +1,4 @@
-"""VELAX data endpoints. Only two jobs: hand the chart page its candles, and its list of symbols. Everything else is in the browser."""
+"""VELAX data endpoints: the chart page's NSE candles and symbol list, the broker settings (brokers.py) and TradingView's Pine scripts (tv.py). Everything else is in the browser."""
 import json
 import re
 import time
@@ -6,6 +6,7 @@ import urllib.parse
 
 from sm import market as M
 from velax import brokers as BR
+from velax import tv as TV
 
 NSE_LIST = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=" + urllib.parse.quote("NIFTY 500")
 YF = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}&includePrePost=false"
@@ -86,6 +87,8 @@ def handle(path, q, body=None, req=None):
         return bars(sym, tf)
     if path == "/api/velax/symbols":
         return {"symbols": symbols()}
+    if path.startswith("/api/velax/tv/"):
+        return TV.handle(path, q)
     if path.startswith(("/api/velax/broker/", "/api/velax/cb/")):
         return BR.handle(path, q, body, req)
     return {"error": "not found"}
