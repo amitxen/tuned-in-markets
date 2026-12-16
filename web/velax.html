@@ -130,7 +130,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px In
 
 <script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
 <script>
-const $ = id => document.getElementById(id);
+const $ = id => document.getElementById(id) || (PINE_ROOT && PINE_ROOT.querySelector("#" + id));     // the Pine panel can be open (and moved off the page) before the page has it attached
+const PINE_ROOT = document.getElementById("pinein");
 const LS = {get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }};
 // NSE has these five timeframes (the server cannot give more); the menu also lists the ones crypto uses, and dims them for NSE symbols.
 const TFS = ["1", "5", "15", "60", "1D"], MENU_TFS = ["1", "3", "5", "15", "30", "60", "240", "1D", "1W"];
@@ -679,8 +680,8 @@ function registerPlugins() {
     mount: (ctx, body) => { W = ctx; const h = mount(body, ctx) || {}; return {onChart: () => { W = ctx; }, onOpen: () => { W = ctx; h.open && h.open(); }, destroy() {}}; }});
   panel("velax.watch", "Watchlist", "vx-list", 310, body => { const p = watchPanel(body); panels.watch = p; return p; }, {order: 5});
   panel("velax.pine", "Pine Editor", "vx-code", 440, body => {
-    body.appendChild($("pinein"));
-    return {open() { drawOnChart($("added")); }};
+    const el = $("pinein"); body.appendChild(el);                     // the panel is built away from the page, so look inside it
+    return {open() { drawOnChart(el.querySelector("#added")); }};
   }, {order: 15, minWidth: 340, maxWidth: 800});
   panel("velax.data", "Data source", "vx-data", 380, body => { const el = $("datain"); body.appendChild(el); const p = dataPanel(el); return {open() { p.status(); }}; }, {order: 16});
   panel("velax.layouts", "Layouts", "vx-grid", 320, body => layoutsPanel(body), {order: 17});
@@ -739,6 +740,7 @@ function start() {
       persist: "velax-workspace-2"
     });
   } catch (e) {
+    console.error("[velax] start failed", e);
     $("boot").textContent = "The chart could not start: " + (e && e.message || e);
     return;
   }
