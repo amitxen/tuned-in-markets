@@ -1,0 +1,1465 @@
+diff --git a/app.py b/app.py
+index 0cbc28c..c8c742e 100644
+--- a/app.py
++++ b/app.py
+@@ -37,2 +37,3 @@ import envfile
+ import scan as SCAN
++from velax import engine as VELAX                # VELAX: the VELA chart tab (self-contained, see velax/__init__.py)
+ from lt import screen as LTSC
+@@ -532,2 +533,4 @@ class Handler(SimpleHTTPRequestHandler):
+                     return self.send_json(INF.deals(q.get("sym"), limit=12))
++            if u.path.startswith("/api/velax/"):     # VELAX
++                return self.send_json(VELAX.handle(u.path, q))
+             if u.path == "/api/breadth":
+diff --git a/install-velax.bat b/install-velax.bat
+new file mode 100644
+index 0000000..f6f9997
+--- /dev/null
++++ b/install-velax.bat
+@@ -0,0 +1,28 @@
++@echo off
++rem VELAX: fetches the Vela chart library and its Pine Script addon from npm (install scripts disabled), bundles them into one browser file
++rem and saves it in web\velax\vendor. Safe to run again. Needs Node.js. Nothing outside velax\ and web\velax\ is touched.
++cd /d "%~dp0"
++where node >nul 2>nul
++if errorlevel 1 (
++  echo Node.js is needed for this one-time step: https://nodejs.org
++  exit /b 1
++)
++pushd velax
++call npm ci --ignore-scripts --no-audit --no-fund
++if errorlevel 1 (
++  popd
++  echo npm install failed.
++  exit /b 1
++)
++if not exist ..\web\velax\vendor mkdir ..\web\velax\vendor
++call node_modules\.bin\esbuild entry.js --bundle --format=iife --platform=browser --minify --legal-comments=eof --outfile=..\web\velax\vendor\velax.bundle.js --log-level=warning
++if errorlevel 1 (
++  popd
++  echo Bundling failed.
++  exit /b 1
++)
++copy /y node_modules\@luxalgo\vela\LICENSE ..\web\velax\vendor\LICENSE-vela-Apache-2.0.txt >nul
++copy /y node_modules\@luxalgo\vela\NOTICE ..\web\velax\vendor\NOTICE-vela.txt >nul
++copy /y node_modules\@luxalgo\vela-pinets\LICENSE ..\web\velax\vendor\LICENSE-vela-pinets-AGPL-3.0.txt >nul
++popd
++echo VELAX is installed. Reload the dashboard and open the VELA tab.
+diff --git a/velax/.gitignore b/velax/.gitignore
+new file mode 100644
+index 0000000..c2658d7
+--- /dev/null
++++ b/velax/.gitignore
+@@ -0,0 +1 @@
++node_modules/
+diff --git a/velax/LICENSES.md b/velax/LICENSES.md
+new file mode 100644
+index 0000000..e720709
+--- /dev/null
++++ b/velax/LICENSES.md
+@@ -0,0 +1,16 @@
++# Licences of what the VELA tab uses
++
++Nothing from these packages is stored in git. `install-velax.bat` downloads them from npm (install scripts switched off), and builds one browser file,
++`web/velax/vendor/velax.bundle.js`, which stays on your computer. The licence texts are copied next to it.
++
++| Package | Licence | Notes |
++| --- | --- | --- |
++| `@luxalgo/vela` (the chart, 0.11.3) | Apache-2.0 | LuxAlgo's open-source core. |
++| `@luxalgo/vela-pinets` (Pine Script addon, 0.3.6) | **AGPL-3.0-only** | Licensed this way because the PineTS runtime below is. |
++| `pinets` (the Pine Script runtime, 0.13.1) | **AGPL-3.0-only** | LuxAlgo's PineTS. |
++| `esbuild` (build step only) | MIT | Packs the files above into the one browser file. |
++
++The AGPL parts matter if you ever give the running app to other people, or let them use it over a network. This app is for your own computer.
++If that changes, read the licences, or LuxAlgo's commercial options, first.
++
++Pine Script is a trademark of TradingView, Inc. These packages are independent of TradingView.
+diff --git a/velax/__init__.py b/velax/__init__.py
+new file mode 100644
+index 0000000..40d3e32
+--- /dev/null
++++ b/velax/__init__.py
+@@ -0,0 +1,9 @@
++"""VELAX: the VELA tab, a standalone chart with Pine Script indicators (Vela by LuxAlgo + the vela-pinets addon).
++
++Nothing else in the app imports this package. The only places that mention it are the lines tagged "VELAX" in app.py (an import and one
++route) and the VELAX block in web/index.html (it builds its own tab button and frame). To remove the tab: delete this folder, web/velax.html,
++web/velax/, install-velax.bat, local-patch/velax-tab.patch and apply-velax-patch.bat, and take out those tagged lines.
++It has no background threads, no shared state and no effect on the SMC or RVOL tabs.
++
++The chart library is not stored in git: install-velax.bat fetches it from npm and builds web/velax/vendor/velax.bundle.js (see LICENSES.md).
++"""
+diff --git a/velax/engine.py b/velax/engine.py
+new file mode 100644
+index 0000000..62a5826
+--- /dev/null
++++ b/velax/engine.py
+@@ -0,0 +1,82 @@
++"""VELAX data endpoints. Only two jobs: hand the chart page its candles, and its list of symbols. Everything else is in the browser."""
++import json
++import re
++import time
++import urllib.parse
++
++from sm import market as M
++
++NSE_LIST = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=" + urllib.parse.quote("NIFTY 500")
++YF = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}&includePrePost=false"
++TF = {"1": ("1m", "5d"), "5": ("5m", "60d"), "15": ("15m", "60d"), "60": ("60m", "2y"), "1D": ("1d", "5y")}      # Yahoo's own limits per interval
++INDICES = [("NIFTY", "^NSEI", "Nifty 50"), ("BANKNIFTY", "^NSEBANK", "Nifty Bank"), ("NIFTYIT", "^CNXIT", "Nifty IT"), ("SENSEX", "^BSESN", "Sensex")]
++SAFE = re.compile(r"^[A-Za-z0-9&\-\^_ ]{1,24}$")
++CACHE, SYMS = {}, {"t": 0, "rows": []}
++TTL = 20                                     # seconds a candle answer is reused, so several open tabs do not each hit Yahoo
++DISK = M.DATA / "velax" / "symbols.json"
++
++
++def yahoo_symbol(sym):
++    sym = sym.strip()
++    for name, y, _ in INDICES:
++        if sym.upper() == name:
++            return y
++    return sym if sym.startswith("^") or sym.endswith(".NS") else sym + ".NS"
++
++
++def bars(sym, tf):
++    if tf not in TF or not SAFE.match(sym or ""):
++        return {"error": "bad symbol or timeframe"}
++    key = (sym.upper(), tf)
++    hit = CACHE.get(key)
++    if hit and time.time() - hit[0] < TTL:
++        return hit[1]
++    interval, rng = TF[tf]
++    try:
++        d = M.get_json(YF.format(urllib.parse.quote(yahoo_symbol(sym)), interval, rng), 25)["chart"]["result"][0]
++    except Exception as e:
++        return {"error": f"Yahoo did not answer: {type(e).__name__}"}
++    q = d["indicators"]["quote"][0]
++    out = []
++    for i, t in enumerate(d.get("timestamp") or []):
++        o, h, l, c, v = (q[k][i] for k in ("open", "high", "low", "close", "volume"))
++        if None in (o, h, l, c):
++            continue
++        if tf != "1D" and not 555 <= ((int(t) + 19800) // 60) % 1440 < 930:      # keep 09:15 to 15:30 IST: drops the pre-open print Yahoo adds before the open
++            continue
++        out.append([int(t) * 1000, round(o, 4), round(h, 4), round(l, 4), round(c, 4), int(v or 0)])
++    m = d.get("meta") or {}
++    res = {"sym": sym.upper(), "tf": tf, "bars": out, "prev_close": m.get("chartPreviousClose"), "name": m.get("longName") or m.get("shortName") or sym.upper(),
++           "fetched": int(time.time())}
++    CACHE[key] = (time.time(), res)
++    if len(CACHE) > 200:
++        CACHE.pop(next(iter(CACHE)))
++    return res
++
++
++def symbols():
++    """Indices plus the Nifty 500 stocks, for the search box. The list changes rarely, so it is kept on disk and refreshed once a day."""
++    if SYMS["rows"] and time.time() - SYMS["t"] < 86400:
++        return SYMS["rows"]
++    rows = None
++    try:
++        d = M.get_json(NSE_LIST, 20)["data"]["data"]
++        rows = sorted(({"s": r["symbol"], "n": (r.get("companyName") or r["symbol"]).title()} for r in d if r.get("series") == "EQ"), key=lambda x: x["s"])
++        DISK.parent.mkdir(parents=True, exist_ok=True)
++        DISK.write_text(json.dumps(rows))
++    except Exception:
++        try:
++            rows = json.loads(DISK.read_text())
++        except Exception:
++            rows = []
++    rows = [{"s": n, "n": d, "t": "index"} for n, _, d in INDICES] + rows
++    SYMS.update(t=time.time(), rows=rows)
++    return rows
++
++
++def handle(path, q):
++    if path == "/api/velax/bars":
++        return bars(q.get("sym", ""), q.get("tf", "5"))
++    if path == "/api/velax/symbols":
++        return {"symbols": symbols()}
++    return {"error": "not found"}
+diff --git a/velax/entry.js b/velax/entry.js
+new file mode 100644
+index 0000000..0120a78
+--- /dev/null
++++ b/velax/entry.js
+@@ -0,0 +1,5 @@
++// Bundled by install-velax.bat into web/velax/vendor/velax.bundle.js. Puts the Vela workspace and the Pine Script engines on window.VelaX.
++import { VelaWorkspace } from '@luxalgo/vela/workspace';
++import { PineEngine, PineWorkerEngine } from '@luxalgo/vela-pinets';
++
++window.VelaX = { VelaWorkspace, PineEngine, PineWorkerEngine };
+diff --git a/velax/package-lock.json b/velax/package-lock.json
+new file mode 100644
+index 0000000..37405c2
+--- /dev/null
++++ b/velax/package-lock.json
+@@ -0,0 +1,997 @@
++{
++  "name": "velax-vendor",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "velax-vendor",
++      "dependencies": {
++        "@luxalgo/vela": "0.11.3",
++        "@luxalgo/vela-pinets": "0.3.6",
++        "pinets": "0.13.1"
++      },
++      "devDependencies": {
++        "esbuild": "0.28.2"
++      }
++    },
++    "node_modules/@esbuild/aix-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.28.2.tgz",
++      "integrity": "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "aix"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.28.2.tgz",
++      "integrity": "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.28.2.tgz",
++      "integrity": "sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.28.2.tgz",
++      "integrity": "sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
++      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
++      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.28.2.tgz",
++      "integrity": "sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.28.2.tgz",
++      "integrity": "sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
++      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.28.2.tgz",
++      "integrity": "sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-loong64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.28.2.tgz",
++      "integrity": "sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-mips64el": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.28.2.tgz",
++      "integrity": "sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==",
++      "cpu": [
++        "mips64el"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.28.2.tgz",
++      "integrity": "sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-riscv64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.28.2.tgz",
++      "integrity": "sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-s390x": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.28.2.tgz",
++      "integrity": "sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
++      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openharmony-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.28.2.tgz",
++      "integrity": "sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/sunos-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.28.2.tgz",
++      "integrity": "sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "sunos"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
++      "integrity": "sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.28.2.tgz",
++      "integrity": "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
++      "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@floating-ui/core": {
++      "version": "1.8.0",
++      "resolved": "https://registry.npmjs.org/@floating-ui/core/-/core-1.8.0.tgz",
++      "integrity": "sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@floating-ui/utils": "^0.2.12"
++      }
++    },
++    "node_modules/@floating-ui/dom": {
++      "version": "1.8.0",
++      "resolved": "https://registry.npmjs.org/@floating-ui/dom/-/dom-1.8.0.tgz",
++      "integrity": "sha512-yXSrzeHZBTZadLOlfyhCkJHNeLJnHRnRInwdZ40L7ZiaAtrBwoYlsDrX3v5zB1Utk7CLfzcOVnVVWoXEky7Ceg==",
++      "license": "MIT",
++      "dependencies": {
++        "@floating-ui/core": "^1.8.0",
++        "@floating-ui/utils": "^0.2.12"
++      }
++    },
++    "node_modules/@floating-ui/utils": {
++      "version": "0.2.12",
++      "resolved": "https://registry.npmjs.org/@floating-ui/utils/-/utils-0.2.12.tgz",
++      "integrity": "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==",
++      "license": "MIT"
++    },
++    "node_modules/@internationalized/number": {
++      "version": "3.6.10",
++      "resolved": "https://registry.npmjs.org/@internationalized/number/-/number-3.6.10.tgz",
++      "integrity": "sha512-3O/Lxb+GVotSWoHnDdAAMk1EZGvONa7hAKr+YCCMsSjpfbCg0Z7Yx1QrQueTCfJR+unaIBQ+yJqrN53WNPwyfA==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@swc/helpers": "^0.5.0"
++      }
++    },
++    "node_modules/@luxalgo/vela": {
++      "version": "0.11.3",
++      "resolved": "https://registry.npmjs.org/@luxalgo/vela/-/vela-0.11.3.tgz",
++      "integrity": "sha512-9KFRvO8vlazuxYYrQHH91F6CTfqPBG2yxGOiaju3Davp0KwalJVyuNY1JsFfzfzcOozmMF6n07w4Yvf1ccymPg==",
++      "license": "Apache-2.0",
++      "workspaces": [
++        "packages/*"
++      ],
++      "dependencies": {
++        "@luxalgo/vela-ui": "^0.4.7"
++      }
++    },
++    "node_modules/@luxalgo/vela-pinets": {
++      "version": "0.3.6",
++      "resolved": "https://registry.npmjs.org/@luxalgo/vela-pinets/-/vela-pinets-0.3.6.tgz",
++      "integrity": "sha512-5igWB/2XyEroCw0d2/4mTrP3eOE/k9PAIm9Zb3mTKqg8RVjW/dAEHYLzZC6Gj592bgES0NhtD1TIpXOTWYtNug==",
++      "license": "AGPL-3.0-only",
++      "peerDependencies": {
++        "@luxalgo/vela": "^0.7.7 || ^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0",
++        "pinets": ">=0.13.0"
++      }
++    },
++    "node_modules/@luxalgo/vela-ui": {
++      "version": "0.4.7",
++      "resolved": "https://registry.npmjs.org/@luxalgo/vela-ui/-/vela-ui-0.4.7.tgz",
++      "integrity": "sha512-nC5W1KK9jGAREG2b4TGRECTeBndd34PqQfpfZzDKcFqaavAMkZi5eBz0fbg3/tSk8stPyP6Sy/ViNQXdBiBoxg==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@zag-js/clipboard": "^1.47.0",
++        "@zag-js/collapsible": "^1.47.0",
++        "@zag-js/core": "^1.42.0",
++        "@zag-js/dialog": "^1.42.0",
++        "@zag-js/dom-query": "^1.42.0",
++        "@zag-js/file-upload": "^1.47.0",
++        "@zag-js/listbox": "^1.42.0",
++        "@zag-js/menu": "^1.42.0",
++        "@zag-js/number-input": "^1.42.0",
++        "@zag-js/slider": "^1.42.0",
++        "@zag-js/switch": "^1.42.0",
++        "@zag-js/tabs": "^1.42.0",
++        "@zag-js/toggle-group": "^1.42.0",
++        "@zag-js/tooltip": "^1.42.0",
++        "@zag-js/types": "^1.42.0",
++        "@zag-js/vanilla": "^1.42.0"
++      },
++      "bin": {
++        "vela-ui": "cli/index.mjs"
++      },
++      "peerDependencies": {
++        "postcss-lit": "^1.4.1",
++        "stylelint": "^18.0.0",
++        "stylelint-config-recommended": "^19.0.0"
++      },
++      "peerDependenciesMeta": {
++        "postcss-lit": {
++          "optional": true
++        },
++        "stylelint": {
++          "optional": true
++        },
++        "stylelint-config-recommended": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/@swc/helpers": {
++      "version": "0.5.24",
++      "resolved": "https://registry.npmjs.org/@swc/helpers/-/helpers-0.5.24.tgz",
++      "integrity": "sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==",
++      "license": "Apache-2.0"
++    },
++    "node_modules/@zag-js/anatomy": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/anatomy/-/anatomy-1.49.3.tgz",
++      "integrity": "sha512-iDGTUVlPdHcNLqbcUoJ1J5f1r8/9d3/G6px8bD3I8tsvA/LzQfdaU+IQ+CkuvPHfjmymLlNxtgofD3qodeDpDg==",
++      "license": "MIT"
++    },
++    "node_modules/@zag-js/aria-hidden": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/aria-hidden/-/aria-hidden-1.49.3.tgz",
++      "integrity": "sha512-BzzIOrnC+5Huo54n9+U1HT1875udIMEvmz2zOi/dUBod1LN7Zeqk46J5NmvFxwq+twzkcNC8CVKNi5jM0HRPow==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/clipboard": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/clipboard/-/clipboard-1.49.3.tgz",
++      "integrity": "sha512-HYH8ZXx0JGHmKTNCn1VXcbrmd8Od80C+pgO6WGefqfAlD7EdUyI0XnbE5FRiu5EYHd0GLgzy6GoXnnZHozzUrQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/collapsible": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/collapsible/-/collapsible-1.49.3.tgz",
++      "integrity": "sha512-BH7inJfV/VyrYM+LG8+8lnc6YcwJc9RelpzLpZ2OA34owhyR0dT7D4T+VJ41s9giKQ/0fYw/0G829I4Yj6BPMw==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/collection": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/collection/-/collection-1.49.3.tgz",
++      "integrity": "sha512-iuYlzTcrDUiCVHjM8ZEhqXRwtABxB/gLBJ9lOAdJWqb49+gL8X7gCgeBllLNN0TSD53OkSaxScvifw8Szk9IaA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/core": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/core/-/core-1.49.3.tgz",
++      "integrity": "sha512-VLpsEC3qytXXhx3O2FK4Fw0UeJBi2MHLej7u1A9Okhph8ogPz+JGZH8+J+u/xVXH87aTVnyNEyCiuc6wmI+dRA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/dialog": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/dialog/-/dialog-1.49.3.tgz",
++      "integrity": "sha512-RW/PDabMUH09QS+vAVYwtzWA3Ny75w8KaVjdczalPM7nQRvhOCrs/T1I4wzGau4eDOix30Vh26lDtevEN9yh8w==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/aria-hidden": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dismissable": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/focus-trap": "1.49.3",
++        "@zag-js/remove-scroll": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/dismissable": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/dismissable/-/dismissable-1.49.3.tgz",
++      "integrity": "sha512-VyPv2ffjTulzoRCOlN4E1PsIhvTnRqajolu9pIS05JKiY6x133OQLFMEUPP7I/nuEkT194HSA8E+J4dViY2aPA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/interact-outside": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/dom-query": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/dom-query/-/dom-query-1.49.3.tgz",
++      "integrity": "sha512-PHcNJkkdn+4G7pn4wnzpr8mxYLaE/PoZAsLZK9E6Ksw2C3hs/K7bR7Mqv8XmGJob5XcCIjylegyF08MWFfUaCg==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/types": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/file-upload": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/file-upload/-/file-upload-1.49.3.tgz",
++      "integrity": "sha512-FaTVHs8DugRJJbiDqgS4qik6pYzQoOclparguxjMWH7Fc8VTDDwqe4lJ2NNjEzO92fD8cth+MEyhJljkJiaaKQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/file-utils": "1.49.3",
++        "@zag-js/i18n-utils": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/file-utils": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/file-utils/-/file-utils-1.49.3.tgz",
++      "integrity": "sha512-mtv+6F2iQ4RS4Fgi3THeY6KVcXqWUzBHR3r8TOvA7T9ea5BIhb1An7DL2FBf5wuimf66OIJm8G39x116htJGiA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/i18n-utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/focus-trap": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/focus-trap/-/focus-trap-1.49.3.tgz",
++      "integrity": "sha512-0dtIOcA14Z2MnoTmCyFF/C/VLD++JFcQ2eO3Y0QFYnotxFziDnjDk4R2TV9E1iNncPQQshcRbsAcw3tnHiw9gg==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/focus-visible": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/focus-visible/-/focus-visible-1.49.3.tgz",
++      "integrity": "sha512-jqsOAxq8aulTIutQh/n4cwsRw0wAAQGJAvw4tmxGavT56UgelWq514LWlbaE1OW6j1YSILhcOn18q+jc+rUWGQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/i18n-utils": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/i18n-utils/-/i18n-utils-1.49.3.tgz",
++      "integrity": "sha512-z5Br22Ye3tA+ENml4s5NaLHN2I5dvIllknDQD8WdJHPTFEDQfghaZPpvPsVDbRy1uCRfJyz8UXuSgBsNexahVw==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/interact-outside": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/interact-outside/-/interact-outside-1.49.3.tgz",
++      "integrity": "sha512-8IWjEqrIC0k9B0SIfVvMkvboenKguq9Z4jX3wY9lCT7PvuqR7PgimXKpJ9j6Etu0qX419ElN4ZAx8CuJPoGHKQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/listbox": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/listbox/-/listbox-1.49.3.tgz",
++      "integrity": "sha512-sPb+sVEAXFyiwf5ejYp1bNv/GMUkmgAum3CLtIk/r86cS0f5H+4pMxuCMnbuJmsmu9my6RVBzslOdk/Tck61Yw==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/collection": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/focus-visible": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/menu": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/menu/-/menu-1.49.3.tgz",
++      "integrity": "sha512-w0eOBBDZ6gtOdQcD+zh3U5pRLR+6fq42CbxMoQugpuHDeotTL/Ybg8tuffFTKFJp1yJKM3IGYIv0iBRTLxCyQQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dismissable": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/focus-visible": "1.49.3",
++        "@zag-js/popper": "1.49.3",
++        "@zag-js/rect-utils": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/number-input": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/number-input/-/number-input-1.49.3.tgz",
++      "integrity": "sha512-rK7m3B3OD9fayS6YgiFkybFXMGwljQUkAr2ru/HOCrlmIGWE0k9pOO6sbSnI3KabBHZClmrRBHXVHE1Ghn31pQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@internationalized/number": "3.6.10",
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/popper": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/popper/-/popper-1.49.3.tgz",
++      "integrity": "sha512-pjoMyJbnY4JZ4xLetV2rlW4dM/vbR9v5gdypsx/s7jvcfykyXUY6WbOQKTGH/xqOKTaqwNfEuxrlx53HNunALg==",
++      "license": "MIT",
++      "dependencies": {
++        "@floating-ui/dom": "^1.7.6",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/rect-utils": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/rect-utils/-/rect-utils-1.49.3.tgz",
++      "integrity": "sha512-dIgZ85W6YvMCq3OMNauZmiMgAb6xFNc96sSsIoI+5XdhvYKOX7Y/CVd/iaky0QEiqZSY8323mcHht0wq60PGNQ==",
++      "license": "MIT"
++    },
++    "node_modules/@zag-js/remove-scroll": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/remove-scroll/-/remove-scroll-1.49.3.tgz",
++      "integrity": "sha512-QIc32e2r7I2wtgI16SEzzbhDcFjiVPnsAON8Hr4baxiuN1BBBPE8sOjptwUF/KmIVLpBfB6XK8dSENH4AcEoYA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/dom-query": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/slider": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/slider/-/slider-1.49.3.tgz",
++      "integrity": "sha512-Gr8C+KAFlGF67RbXGKTc9Vo8v/zp3l2mk4K2Q/elITjlAoqKH+x9p0dhi5IyHFGK/ST+gLbrra63N6TZMMKbCw==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/store": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/store/-/store-1.49.3.tgz",
++      "integrity": "sha512-WYTCL5WFQn2G0MWT5jTKWKyI4Re1RpKcgVcCzvD4qwX0MqT/Z/a3zyYJLMX0oYSjhKgi2xoE8Yv3teaM7+cGEw==",
++      "license": "MIT",
++      "dependencies": {
++        "proxy-compare": "3.0.1"
++      }
++    },
++    "node_modules/@zag-js/switch": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/switch/-/switch-1.49.3.tgz",
++      "integrity": "sha512-3hrfcGmW0AfEv3jLYEXyiGjJZOb6b7p/sC2uBPD3LJDfFAGNop/9FfYGKlBiGPsgquqiWD19KrE0+hdnUwJo+w==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/focus-visible": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/tabs": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/tabs/-/tabs-1.49.3.tgz",
++      "integrity": "sha512-E7K23yBAJCVieO4l0cYZH02Wf2d0VCqOi5AnvmzL4tPr6jnpdXx0DANN7XNqaV0IG1CZ7cqQfzUP8HYuvOFQHQ==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/toggle-group": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/toggle-group/-/toggle-group-1.49.3.tgz",
++      "integrity": "sha512-eQ2W8IoSWar+gLMNx18wCDZfRSvCbMhpgcJ8nW45e2opFlf09tjSQeE6Req9REwuud1HRuLmjXORunjwehrvxA==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/tooltip": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/tooltip/-/tooltip-1.49.3.tgz",
++      "integrity": "sha512-rbztOC3EtyYn+GtMErhLutPL4pQKN/wZPw+k2etDJjxNnHlQQ0Vw6l24YiorEBV0NKecQKTMIAun6Z8L5jxQIg==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/anatomy": "1.49.3",
++        "@zag-js/core": "1.49.3",
++        "@zag-js/dom-query": "1.49.3",
++        "@zag-js/focus-visible": "1.49.3",
++        "@zag-js/popper": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/@zag-js/types": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/types/-/types-1.49.3.tgz",
++      "integrity": "sha512-OUhEnOZDIIVCw/fDluHtlLV/Jquls+hgSSrDVH7K+Dsuu/7ZiDkg5dCJb8bsTRQkOBXyd+cSD1U452PRSlQdVg==",
++      "license": "MIT",
++      "dependencies": {
++        "csstype": "3.2.4"
++      }
++    },
++    "node_modules/@zag-js/utils": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/utils/-/utils-1.49.3.tgz",
++      "integrity": "sha512-Ylxphcb4fK2cH/REvc92Okm5lcF5tcdPFsn6m0UeaM6ocVY6NAq+vkx3Qm4pKiJXFY409dPKbPHlscpNKOPFxg==",
++      "license": "MIT"
++    },
++    "node_modules/@zag-js/vanilla": {
++      "version": "1.49.3",
++      "resolved": "https://registry.npmjs.org/@zag-js/vanilla/-/vanilla-1.49.3.tgz",
++      "integrity": "sha512-ieqPG0eWf2l+vf6e4Rf4B+GrCzsB4nvF62h5ve+GfOokKVPq6vwEVHpYXJ6Dd7oKTPC2lmdiwja+ePOnC3qhdw==",
++      "license": "MIT",
++      "dependencies": {
++        "@zag-js/core": "1.49.3",
++        "@zag-js/store": "1.49.3",
++        "@zag-js/types": "1.49.3",
++        "@zag-js/utils": "1.49.3"
++      }
++    },
++    "node_modules/acorn": {
++      "version": "8.19.2",
++      "resolved": "https://registry.npmjs.org/acorn/-/acorn-8.19.2.tgz",
++      "integrity": "sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==",
++      "license": "MIT",
++      "bin": {
++        "acorn": "bin/acorn"
++      },
++      "engines": {
++        "node": ">=0.4.0"
++      }
++    },
++    "node_modules/acorn-walk": {
++      "version": "8.3.5",
++      "resolved": "https://registry.npmjs.org/acorn-walk/-/acorn-walk-8.3.5.tgz",
++      "integrity": "sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw==",
++      "license": "MIT",
++      "dependencies": {
++        "acorn": "^8.11.0"
++      },
++      "engines": {
++        "node": ">=0.4.0"
++      }
++    },
++    "node_modules/astring": {
++      "version": "1.9.0",
++      "resolved": "https://registry.npmjs.org/astring/-/astring-1.9.0.tgz",
++      "integrity": "sha512-LElXdjswlqjWrPpJFg1Fx4wpkOCxj1TDHlSV4PlaRxHGWko024xICaa97ZkMfs6DRKlCguiAI+rbXv5GWwXIkg==",
++      "license": "MIT",
++      "bin": {
++        "astring": "bin/astring"
++      }
++    },
++    "node_modules/csstype": {
++      "version": "3.2.4",
++      "resolved": "https://registry.npmjs.org/csstype/-/csstype-3.2.4.tgz",
++      "integrity": "sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==",
++      "license": "MIT"
++    },
++    "node_modules/esbuild": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
++      "integrity": "sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "bin": {
++        "esbuild": "bin/esbuild"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "optionalDependencies": {
++        "@esbuild/aix-ppc64": "0.28.2",
++        "@esbuild/android-arm": "0.28.2",
++        "@esbuild/android-arm64": "0.28.2",
++        "@esbuild/android-x64": "0.28.2",
++        "@esbuild/darwin-arm64": "0.28.2",
++        "@esbuild/darwin-x64": "0.28.2",
++        "@esbuild/freebsd-arm64": "0.28.2",
++        "@esbuild/freebsd-x64": "0.28.2",
++        "@esbuild/linux-arm": "0.28.2",
++        "@esbuild/linux-arm64": "0.28.2",
++        "@esbuild/linux-ia32": "0.28.2",
++        "@esbuild/linux-loong64": "0.28.2",
++        "@esbuild/linux-mips64el": "0.28.2",
++        "@esbuild/linux-ppc64": "0.28.2",
++        "@esbuild/linux-riscv64": "0.28.2",
++        "@esbuild/linux-s390x": "0.28.2",
++        "@esbuild/linux-x64": "0.28.2",
++        "@esbuild/netbsd-arm64": "0.28.2",
++        "@esbuild/netbsd-x64": "0.28.2",
++        "@esbuild/openbsd-arm64": "0.28.2",
++        "@esbuild/openbsd-x64": "0.28.2",
++        "@esbuild/openharmony-arm64": "0.28.2",
++        "@esbuild/sunos-x64": "0.28.2",
++        "@esbuild/win32-arm64": "0.28.2",
++        "@esbuild/win32-ia32": "0.28.2",
++        "@esbuild/win32-x64": "0.28.2"
++      }
++    },
++    "node_modules/pinets": {
++      "version": "0.13.1",
++      "resolved": "https://registry.npmjs.org/pinets/-/pinets-0.13.1.tgz",
++      "integrity": "sha512-iBIWiuapykqPHHg0EFByRFpuwHX17etDoFN8HNsG7Idqd5fwjawkl7Fxb3Y2dAJSiXniluJHrD+NFLrAdDj2Ow==",
++      "license": "AGPL-3.0-only",
++      "dependencies": {
++        "acorn": "^8.14.0",
++        "acorn-walk": "^8.3.4",
++        "astring": "^1.9.0"
++      }
++    },
++    "node_modules/proxy-compare": {
++      "version": "3.0.1",
++      "resolved": "https://registry.npmjs.org/proxy-compare/-/proxy-compare-3.0.1.tgz",
++      "integrity": "sha512-V9plBAt3qjMlS1+nC8771KNf6oJ12gExvaxnNzN/9yVRLdTv/lc+oJlnSzrdYDAvBfTStPCoiaCOTmTs0adv7Q==",
++      "license": "MIT"
++    }
++  }
++}
+diff --git a/velax/package.json b/velax/package.json
+new file mode 100644
+index 0000000..6cc73a8
+--- /dev/null
++++ b/velax/package.json
+@@ -0,0 +1,13 @@
++{
++  "name": "velax-vendor",
++  "private": true,
++  "description": "Browser bundles for the VELA tab. Installed by install-velax.bat; nothing here is part of the rest of the app.",
++  "dependencies": {
++    "@luxalgo/vela": "0.11.3",
++    "@luxalgo/vela-pinets": "0.3.6",
++    "pinets": "0.13.1"
++  },
++  "devDependencies": {
++    "esbuild": "0.28.2"
++  }
++}
+diff --git a/web/index.html b/web/index.html
+index 6278196..a0b550f 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -198,2 +198,34 @@ document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
+ </script>
++<script>
++// VELAX: the VELA tab. It builds its own button (before SMC) and its own frame, and only listens to the tab buttons, so the other tabs
++// do not know it exists. To remove it, delete this whole block and the files listed in velax/__init__.py.
++(() => {
++  const bar = document.getElementById("mkt");
++  if (!bar) return;
++  const btn = document.createElement("button");
++  btn.dataset.tab = "velax"; btn.textContent = "VELA";
++  const smc = bar.querySelector('button[data-tab="smc"]');
++  bar.insertBefore(btn, smc || bar.querySelector("b").nextSibling);
++  const pane = document.createElement("div"), frame = document.createElement("iframe");
++  pane.id = "pane-velax"; pane.style.display = "none";
++  frame.id = "velax-frame"; frame.title = "VELA chart"; frame.style.cssText = "display:block;width:100%;height:600px;border:0;background:#eef1f5";
++  pane.appendChild(frame);
++  (document.getElementById("pane-rvol") || document.getElementById("pane-smc") || bar).after(pane);
++  const fit = () => { if (pane.style.display !== "none") frame.style.height = Math.max(360, window.innerHeight - frame.getBoundingClientRect().top) + "px"; };
++  window.addEventListener("resize", fit);
++  const mark = on => { try { localStorage.setItem("velax.tab", on ? "1" : ""); } catch (e) {} };
++  const open = () => {
++    ["pane-smc", "pane-rvol"].forEach(id => { const p = document.getElementById(id); if (p) p.style.display = "none"; });
++    pane.style.display = "";
++    bar.querySelectorAll("button[data-tab]").forEach(b => b.classList.toggle("on", b === btn));
++    fit(); mark(true);
++    if (!frame.getAttribute("src")) frame.src = "/velax.html";
++    window.scrollTo(0, 0);
++  };
++  btn.onclick = open;
++  bar.querySelectorAll("button[data-tab]").forEach(b => { if (b !== btn) b.addEventListener("click", () => { pane.style.display = "none"; mark(false); }); });
++  let was = ""; try { was = localStorage.getItem("velax.tab") || ""; } catch (e) {}
++  if (was === "1") open();
++})();
++</script>
+ </body>
+diff --git a/web/velax.html b/web/velax.html
+new file mode 100644
+index 0000000..044a86f
+--- /dev/null
++++ b/web/velax.html
+@@ -0,0 +1,200 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<title>VELA</title>
++<!-- VELAX: the VELA tab. A complete page on its own (it is shown inside an iframe), so nothing here touches the rest of the app.
++     It needs web/velax/vendor/velax.bundle.js, which install-velax.bat builds. Remove it with the steps in velax/__init__.py. -->
++<style>
++*{box-sizing:border-box}
++html,body{margin:0;height:100%;background:#eef1f5;color:#121826;font:13px Inter,system-ui,Segoe UI,sans-serif}
++#app{display:flex;height:100%;min-width:0}
++#chart{flex:1;min-width:0;height:100%;position:relative}
++#pine{width:0;overflow:hidden;background:#fff;border-left:1px solid #e1e5ec;display:flex;flex-direction:column;transition:width .15s}
++#pine.open{width:410px}
++#pine .in{width:410px;display:flex;flex-direction:column;height:100%;padding:12px 14px;gap:8px}
++#pine h2{margin:0;font-size:14px;display:flex;align-items:center;gap:8px}
++#pine h2 span{margin-left:auto;font-weight:500;font-size:11px;color:#6b7487}
++#pine select,#pine input[type=text],#pine textarea{width:100%;border:1px solid #e1e5ec;border-radius:8px;padding:7px 9px;font:12.5px Inter,system-ui,sans-serif;background:#fff;color:#121826}
++#pine textarea{flex:1;min-height:180px;resize:none;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:2}
++#pine .row{display:flex;gap:6px;flex-wrap:wrap}
++#pine button{border:1px solid #e1e5ec;background:#fff;border-radius:8px;padding:6px 11px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer;color:#121826}
++#pine button:hover{background:#f4f6fa}
++#pine button.go{background:#2563eb;border-color:#2563eb;color:#fff}
++#pine button.go:hover{background:#1d4fd0}
++#msg{font-size:12px;min-height:16px;color:#6b7487;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto}
++#msg.bad{color:#b42336}
++#msg.ok{color:#14733f}
++#added{display:flex;flex-direction:column;gap:4px;max-height:120px;overflow:auto}
++#added div{display:flex;align-items:center;gap:6px;font-size:12px;border:1px solid #e1e5ec;border-radius:7px;padding:3px 4px 3px 9px}
++#added div b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
++#added div button{padding:1px 8px}
++.note{font-size:11px;color:#6b7487;line-height:1.4}
++#tab{position:absolute;right:0;top:46%;z-index:5;writing-mode:vertical-rl;background:#2563eb;color:#fff;border:0;border-radius:8px 0 0 8px;padding:12px 6px;font:700 12px Inter,system-ui,sans-serif;letter-spacing:.5px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
++#pine.open ~ #tab,#tab.hide{display:none}
++#boot{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:30px;text-align:center;color:#44506a;background:#eef1f5;z-index:20;line-height:1.55}
++#boot code{background:#fff;border:1px solid #e1e5ec;border-radius:6px;padding:1px 6px}
++</style>
++</head>
++<body>
++<div id="app">
++  <div id="chart"><div id="boot">Loading the chart…</div></div>
++  <aside id="pine"><div class="in">
++    <h2>Pine Script <span>runs here in your browser</span></h2>
++    <select id="lib"><option value="">Pick a script: examples and your saved ones</option></select>
++    <textarea id="src" spellcheck="false" placeholder="//@version=5&#10;indicator(&quot;My script&quot;, overlay=true)&#10;plot(ta.sma(close, 20))"></textarea>
++    <input id="nm" type="text" placeholder="Name to save it as (optional)">
++    <div class="row"><button class="go" id="run">Add to chart</button><button id="save">Save</button><button id="del">Delete saved</button><button id="close" style="margin-left:auto">Hide</button></div>
++    <div id="msg"></div>
++    <div class="note">Added to this chart:</div>
++    <div id="added"></div>
++    <div class="note">Pine Script is a trademark of TradingView, Inc. These scripts run on the open-source PineTS engine through Vela by LuxAlgo, not on TradingView, so a few built-ins may behave differently or be missing. Candles come from Yahoo Finance and can trail the exchange; indicators are for your own research, not advice.</div>
++  </div></aside>
++  <button id="tab" class="hide">Pine Script</button>
++</div>
++<script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
++<script>
++const $ = id => document.getElementById(id);
++const TFS = ["1", "5", "15", "60", "1D"];
++// ---- the candles: this app's own server fetches them (Yahoo Finance) and Vela asks for them like any data source ----
++const NSE = {
++  async getBars(ticker, tf, range) {
++    const d = await (await fetch(`/api/velax/bars?sym=${encodeURIComponent(ticker)}&tf=${encodeURIComponent(tf)}`)).json();
++    if (d.error) throw new Error(d.error);
++    let b = d.bars.map(x => ({time: x[0], open: x[1], high: x[2], low: x[3], close: x[4], volume: x[5]}));
++    if (range) {
++      if (range.from != null) b = b.filter(x => x.time >= range.from);
++      if (range.to != null) b = b.filter(x => x.time <= range.to);
++      if (range.limit) b = b.slice(-range.limit);
++    }
++    return b;
++  },
++  async listSymbols() {
++    const d = await (await fetch("/api/velax/symbols")).json();
++    return (d.symbols || []).map(s => ({ticker: s.s, description: s.n, type: s.t || "stock", prefix: "NSE"}));
++  },
++  async getSymbolInfo(ticker) {
++    return {ticker, timezone: "Asia/Kolkata", session: "0915-1530", timeframes: {finest: "1", default: "5", list: TFS}};
++  },
++  info() { return {name: "NSE", supportedTimeframes: TFS}; }
++};
++
++// ---- example scripts (plain Pine v5) ----
++const EXAMPLES = [
++  {name: "EMA 9 / 21 cross", code: `//@version=5
++indicator("EMA 9/21 cross", overlay=true)
++fast = ta.ema(close, 9)
++slow = ta.ema(close, 21)
++plot(fast, "EMA 9", color.orange, 2)
++plot(slow, "EMA 21", color.blue, 2)
++plotshape(ta.crossover(fast, slow), "Long", shape.triangleup, location.belowbar, color.green, size=size.small)
++plotshape(ta.crossunder(fast, slow), "Short", shape.triangledown, location.abovebar, color.red, size=size.small)`},
++  {name: "VWAP", code: `//@version=5
++indicator("VWAP", overlay=true)
++plot(ta.vwap(hlc3), "VWAP", color.purple, 2)`},
++  {name: "Supertrend", code: `//@version=5
++indicator("Supertrend", overlay=true)
++[st, dir] = ta.supertrend(3.0, 10)
++plot(dir < 0 ? st : na, "Up trend", color.green, 2, plot.style_linebr)
++plot(dir > 0 ? st : na, "Down trend", color.red, 2, plot.style_linebr)`},
++  {name: "Relative volume (20 bars)", code: `//@version=5
++indicator("RVOL (20 bars)")
++rv = volume / ta.sma(volume, 20)
++plot(rv, "RVOL", rv >= 2 ? color.orange : color.gray, 1, plot.style_columns)
++hline(1.5, "1.5x", color.gray, hline.style_dashed)`},
++  {name: "RSI 14", code: `//@version=5
++indicator("RSI 14")
++r = ta.rsi(close, 14)
++plot(r, "RSI", color.purple, 2)
++hline(70, "70", color.red, hline.style_dashed)
++hline(30, "30", color.green, hline.style_dashed)`}
++];
++
++// ---- saved scripts live in this browser only ----
++const KEY = "velax.scripts";
++const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } };
++const putSaved = o => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) {} };
++function fillLib() {
++  const s = saved();
++  $("lib").innerHTML = '<option value="">Pick a script: examples and your saved ones</option><optgroup label="Examples">' +
++    EXAMPLES.map((e, i) => `<option value="e${i}">${e.name}</option>`).join("") + '</optgroup>' +
++    (Object.keys(s).length ? '<optgroup label="Saved">' + Object.keys(s).map(k => `<option value="s:${k.replace(/"/g, "&quot;")}">${k.replace(/</g, "&lt;")}</option>`).join("") + '</optgroup>' : "");
++}
++const say = (t, cls = "") => { $("msg").textContent = t; $("msg").className = cls; };
++
++function start() {
++  if (window.__velaxMissing || !window.VelaX) {
++    $("boot").innerHTML = "The chart library is not installed yet.<br>Run <code>install-velax.bat</code> in the app folder once (needs Node.js), then reload this tab.";
++    return;
++  }
++  let ws;
++  try {
++    ws = new VelaX.VelaWorkspace("#chart", {
++      layout: false, symbol: "NSE:NIFTY", timeframe: "5", theme: "light", live: true, timezone: "Asia/Kolkata", timeframes: TFS,
++      providers: {nse: () => NSE}, engines: {pine: () => new VelaX.PineWorkerEngine()},
++      indicators: EXAMPLES.map(e => ({name: e.name, script: e.code, enabled: false})),
++      persist: "velax-workspace"
++    });
++  } catch (e) {
++    $("boot").textContent = "The chart could not start: " + (e && e.message || e);
++    return;
++  }
++  window.velax = ws;
++  $("boot").remove();
++  $("tab").classList.remove("hide");
++
++  const added = [];
++  const drawAdded = () => {
++    $("added").innerHTML = added.length ? "" : '<div style="color:#6b7487;border-style:dashed">Nothing added from here yet.</div>';
++    added.forEach((a, i) => {
++      const row = document.createElement("div");
++      row.innerHTML = `<b></b><button>Remove</button>`;
++      row.querySelector("b").textContent = a.title;
++      row.querySelector("button").onclick = () => { try { a.handle.remove(); } catch (e) {} added.splice(i, 1); drawAdded(); };
++      $("added").appendChild(row);
++    });
++  };
++  drawAdded();
++  const panel = open => { $("pine").classList.toggle("open", open); $("tab").classList.toggle("hide", open); setTimeout(() => window.dispatchEvent(new Event("resize")), 180); };
++  $("tab").onclick = () => panel(true);
++  $("close").onclick = () => panel(false);
++  $("lib").onchange = () => {
++    const v = $("lib").value; if (!v) return;
++    if (v[0] === "e") { const e = EXAMPLES[+v.slice(1)]; $("src").value = e.code; $("nm").value = ""; }
++    else { const k = v.slice(2); $("src").value = saved()[k] || ""; $("nm").value = k; }
++    say("");
++  };
++  $("run").onclick = async () => {
++    const src = $("src").value.trim();
++    if (!src) return say("Paste or pick a script first.", "bad");
++    say("Running…");
++    try {
++      const r = await ws.chart.runIndicator(src);
++      if (r.ok) {
++        const m = /(?:indicator|strategy)\s*\(\s*["']([^"']+)["']/.exec(src);
++        const title = (m && m[1]) || (r.handle && r.handle.title) || "Script";
++        added.push({title, handle: r.handle});
++        drawAdded();
++        say("Added: " + title, "ok");
++      } else {
++        say(String((r.error && (r.error.message || r.error)) || "The script did not run."), "bad");
++      }
++    } catch (e) { say(String(e && e.message || e), "bad"); }
++  };
++  $("save").onclick = () => {
++    const src = $("src").value.trim(), nm = $("nm").value.trim();
++    if (!src) return say("Nothing to save.", "bad");
++    if (!nm) return say("Type a name to save it as.", "bad");
++    const s = saved(); s[nm] = src; putSaved(s); fillLib(); say(`Saved “${nm}” in this browser.`, "ok");
++  };
++  $("del").onclick = () => {
++    const nm = $("nm").value.trim(), s = saved();
++    if (!nm || !(nm in s)) return say("Pick one of your saved scripts first.", "bad");
++    delete s[nm]; putSaved(s); fillLib(); $("nm").value = ""; say(`Deleted “${nm}”.`, "ok");
++  };
++}
++fillLib();
++start();
++</script>
++</body>
++</html>
+diff --git a/web/velax/.gitignore b/web/velax/.gitignore
+new file mode 100644
+index 0000000..d6b7ef3
+--- /dev/null
++++ b/web/velax/.gitignore
+@@ -0,0 +1,2 @@
++*
++!.gitignore
