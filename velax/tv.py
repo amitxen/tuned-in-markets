@@ -1,6 +1,6 @@
 """VELAX: Pine Script indicators from TradingView's public script service, for the chart's Indicators dialog.
 
-Three read-only jobs: the list of TradingView's own built-in scripts, the source code of one script, and a search of public open-source scripts.
+Four read-only jobs: the list of TradingView's own built-in scripts, the source code of one script, a search of public open-source scripts, and the code of a library a script imports.
 Everything is fetched from this computer only when you ask, and the answers are kept in data/velax/tv/ (not in git) so TradingView is asked once.
 The code is never run here: it goes to the chart page, where the Pine engine runs it in your browser.
 These are TradingView's unofficial web endpoints, not a published API, so they can change or refuse at any time; the dialog then says so.
@@ -124,6 +124,54 @@ def search(q, offset=0):
     return {"results": rows}
 
 
+LIB_OK = re.compile(r"^([A-Za-z0-9_.\-]{1,40})/([A-Za-z0-9_.\-]{1,60})/([0-9]{1,4})$")
+
+
+def library(path):
+    """The source of a TradingView library named in an `import user/name/version` line, found by searching the open library list.
+    The answer for a given user/name/version never changes, so it is kept for good. Returns {source} or {error}."""
+    m = LIB_OK.match(path or "")
+    if not m:
+        return {"error": "That is not a library path."}
+    user, name, ver = m.group(1), m.group(2), m.group(3)
+    disk = _disk("lib-" + re.sub(r"[^A-Za-z0-9]", "_", path) + ".json")
+    hit = _read(disk)
+    if hit is not None:
+        return hit
+    idp = _disk("libid-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json")
+    lib_id = (_read(idp, 30 * DAY) or {}).get("id")
+    try:
+        if not lib_id:
+            if _read(_disk("libno-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json"), DAY) is not None:
+                return {"error": f"The library {path} could not be found in TradingView's public library list."}
+            for q, offs in ((name, range(0, 200, 20)), (user + " " + name, (0, 20))):
+                for off in offs:
+                    for r in _get(SEARCH.format(urllib.parse.quote(q), off)).get("results", []):
+                        if ((r.get("extra") or {}).get("kind") == "library" and (r.get("author") or {}).get("username", "").lower() == user.lower()
+                                and str(r.get("scriptName", "")).lower() == name.lower() and ID_OK.match(r.get("scriptIdPart", ""))):
+                            lib_id = r["scriptIdPart"]
+                            break
+                    if lib_id:
+                        break
+                if lib_id:
+                    break
+            if not lib_id:
+                _write(_disk("libno-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json"), {"no": 1})
+                return {"error": f"The library {path} could not be found in TradingView's public library list."}
+            _write(idp, {"id": lib_id})
+        d = _get(BASE + "get/" + urllib.parse.quote(lib_id, safe="") + "/" + ver + ".0")
+    except urllib.error.HTTPError as e:
+        return {"error": f"TradingView did not give the library {path} (HTTP {e.code})."}
+    except Exception as e:
+        return {"error": f"TradingView did not answer for the library {path} ({type(e).__name__})."}
+    src = d.get("source") or ""
+    if not src.strip():
+        return {"error": f"The library {path} has no readable code."}
+    out = {"path": path, "source": src}
+    _write(disk, out)
+    return out
+
+
 def link(url):
     """A pasted tradingview.com/script/<id>-<name>/ link: find that script through the search, by the short id in the link."""
     m = re.match(r"^https?://(?:www\.)?tradingview\.com/script/([A-Za-z0-9]{6,12})(?:-([^/?#]{0,80}))?", (url or "").strip())
@@ -150,6 +198,8 @@ def handle(path, q):
         return source(q.get("id", ""))
     if path == "/api/velax/tv/search":
         return search(q.get("q", ""), q.get("offset", 0) or 0)
+    if path == "/api/velax/tv/lib":
+        return library(q.get("path", ""))
     if path == "/api/velax/tv/link":
         return link(q.get("url", ""))
     return {"error": "not found"}
