@@ -133,6 +133,36 @@ async function mount(hostId, url) {
   let t = "smc"; try { t = localStorage.getItem("mlab.tab") || "smc"; } catch (e) {}
   show(t === "rvol" ? "rvol" : "smc");
 })();
+// VELAX: the VELA tab. It builds its own button (before SMC) and its own frame, and only listens to the tab buttons, so the other tabs
+// do not know it exists. To remove it, delete this whole block and the files listed in velax/__init__.py.
+(() => {
+  const bar = document.getElementById("mkt");
+  if (!bar) return;
+  const btn = document.createElement("button");
+  btn.dataset.tab = "velax"; btn.textContent = "VELA";
+  const smc = bar.querySelector('button[data-tab="smc"]');
+  bar.insertBefore(btn, smc || bar.querySelector("b").nextSibling);
+  const pane = document.createElement("div"), frame = document.createElement("iframe");
+  pane.id = "pane-velax"; pane.style.display = "none";
+  frame.id = "velax-frame"; frame.title = "VELA chart"; frame.style.cssText = "display:block;width:100%;height:600px;border:0;background:#eef1f5";
+  pane.appendChild(frame);
+  (document.getElementById("pane-rvol") || document.getElementById("pane-smc") || bar).after(pane);
+  const fit = () => { if (pane.style.display !== "none") frame.style.height = Math.max(360, window.innerHeight - frame.getBoundingClientRect().top) + "px"; };
+  window.addEventListener("resize", fit);
+  const mark = on => { try { localStorage.setItem("velax.tab", on ? "1" : ""); } catch (e) {} };
+  const open = () => {
+    ["pane-smc", "pane-rvol"].forEach(id => { const p = document.getElementById(id); if (p) p.style.display = "none"; });
+    pane.style.display = "";
+    bar.querySelectorAll("button[data-tab]").forEach(b => b.classList.toggle("on", b === btn));
+    fit(); mark(true);
+    if (!frame.getAttribute("src")) frame.src = "/velax.html";
+    window.scrollTo(0, 0);
+  };
+  btn.onclick = open;
+  bar.querySelectorAll("button[data-tab]").forEach(b => { if (b !== btn) b.addEventListener("click", () => { pane.style.display = "none"; mark(false); }); });
+  let was = ""; try { was = localStorage.getItem("velax.tab") || ""; } catch (e) {}
+  if (was === "1") open();
+})();
 document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
 
 // ---------- notice, warm-up status ----------

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VELA</title>
+<!-- VELAX: the VELA tab. A complete page on its own (it is shown inside an iframe), so nothing here touches the rest of the app.
+     It needs web/velax/vendor/velax.bundle.js, which install-velax.bat builds. Remove it with the steps in velax/__init__.py. -->
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#eef1f5;color:#121826;font:13px Inter,system-ui,Segoe UI,sans-serif}
+#app{display:flex;height:100%;min-width:0}
+#chart{flex:1;min-width:0;height:100%;position:relative}
+#pine{width:0;overflow:hidden;background:#fff;border-left:1px solid #e1e5ec;display:flex;flex-direction:column;transition:width .15s}
+#pine.open{width:410px}
+#pine .in{width:410px;display:flex;flex-direction:column;height:100%;padding:12px 14px;gap:8px}
+#pine h2{margin:0;font-size:14px;display:flex;align-items:center;gap:8px}
+#pine h2 span{margin-left:auto;font-weight:500;font-size:11px;color:#6b7487}
+#pine select,#pine input[type=text],#pine textarea{width:100%;border:1px solid #e1e5ec;border-radius:8px;padding:7px 9px;font:12.5px Inter,system-ui,sans-serif;background:#fff;color:#121826}
+#pine textarea{flex:1;min-height:180px;resize:none;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:2}
+#pine .row{display:flex;gap:6px;flex-wrap:wrap}
+#pine button{border:1px solid #e1e5ec;background:#fff;border-radius:8px;padding:6px 11px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer;color:#121826}
+#pine button:hover{background:#f4f6fa}
+#pine button.go{background:#2563eb;border-color:#2563eb;color:#fff}
+#pine button.go:hover{background:#1d4fd0}
+#msg{font-size:12px;min-height:16px;color:#6b7487;white-space:pre-wrap;word-break:break-word;max-height:110px;overflow:auto}
+#msg.bad{color:#b42336}
+#msg.ok{color:#14733f}
+#added{display:flex;flex-direction:column;gap:4px;max-height:120px;overflow:auto}
+#added div{display:flex;align-items:center;gap:6px;font-size:12px;border:1px solid #e1e5ec;border-radius:7px;padding:3px 4px 3px 9px}
+#added div b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#added div button{padding:1px 8px}
+.note{font-size:11px;color:#6b7487;line-height:1.4}
+#tab{position:absolute;right:0;top:46%;z-index:5;writing-mode:vertical-rl;background:#2563eb;color:#fff;border:0;border-radius:8px 0 0 8px;padding:12px 6px;font:700 12px Inter,system-ui,sans-serif;letter-spacing:.5px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18)}
+#pine.open ~ #tab,#tab.hide{display:none}
+#boot{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:30px;text-align:center;color:#44506a;background:#eef1f5;z-index:20;line-height:1.55}
+#boot code{background:#fff;border:1px solid #e1e5ec;border-radius:6px;padding:1px 6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="chart"><div id="boot">Loading the chart…</div></div>
+  <aside id="pine"><div class="in">
+    <h2>Pine Script <span>runs here in your browser</span></h2>
+    <select id="lib"><option value="">Pick a script: examples and your saved ones</option></select>
+    <textarea id="src" spellcheck="false" placeholder="//@version=5&#10;indicator(&quot;My script&quot;, overlay=true)&#10;plot(ta.sma(close, 20))"></textarea>
+    <input id="nm" type="text" placeholder="Name to save it as (optional)">
+    <div class="row"><button class="go" id="run">Add to chart</button><button id="save">Save</button><button id="del">Delete saved</button><button id="close" style="margin-left:auto">Hide</button></div>
+    <div id="msg"></div>
+    <div class="note">Added to this chart:</div>
+    <div id="added"></div>
+    <div class="note">Pine Script is a trademark of TradingView, Inc. These scripts run on the open-source PineTS engine through Vela by LuxAlgo, not on TradingView, so a few built-ins may behave differently or be missing. Candles come from Yahoo Finance and can trail the exchange; indicators are for your own research, not advice.</div>
+  </div></aside>
+  <button id="tab" class="hide">Pine Script</button>
+</div>
+<script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
+<script>
+const $ = id => document.getElementById(id);
+const TFS = ["1", "5", "15", "60", "1D"];
+// ---- the candles: this app's own server fetches them (Yahoo Finance) and Vela asks for them like any data source ----
+const NSE = {
+  async getBars(ticker, tf, range) {
+    const d = await (await fetch(`/api/velax/bars?sym=${encodeURIComponent(ticker)}&tf=${encodeURIComponent(tf)}`)).json();
+    if (d.error) throw new Error(d.error);
+    let b = d.bars.map(x => ({time: x[0], open: x[1], high: x[2], low: x[3], close: x[4], volume: x[5]}));
+    if (range) {
+      if (range.from != null) b = b.filter(x => x.time >= range.from);
+      if (range.to != null) b = b.filter(x => x.time <= range.to);
+      if (range.limit) b = b.slice(-range.limit);
+    }
+    return b;
+  },
+  async listSymbols() {
+    const d = await (await fetch("/api/velax/symbols")).json();
+    return (d.symbols || []).map(s => ({ticker: s.s, description: s.n, type: s.t || "stock", prefix: "NSE"}));
+  },
+  async getSymbolInfo(ticker) {
+    return {ticker, timezone: "Asia/Kolkata", session: "0915-1530", timeframes: {finest: "1", default: "5", list: TFS}};
+  },
+  info() { return {name: "NSE", supportedTimeframes: TFS}; }
+};
+
+// ---- example scripts (plain Pine v5) ----
+const EXAMPLES = [
+  {name: "EMA 9 / 21 cross", code: `//@version=5
+indicator("EMA 9/21 cross", overlay=true)
+fast = ta.ema(close, 9)
+slow = ta.ema(close, 21)
+plot(fast, "EMA 9", color.orange, 2)
+plot(slow, "EMA 21", color.blue, 2)
+plotshape(ta.crossover(fast, slow), "Long", shape.triangleup, location.belowbar, color.green, size=size.small)
+plotshape(ta.crossunder(fast, slow), "Short", shape.triangledown, location.abovebar, color.red, size=size.small)`},
+  {name: "VWAP", code: `//@version=5
+indicator("VWAP", overlay=true)
+plot(ta.vwap(hlc3), "VWAP", color.purple, 2)`},
+  {name: "Supertrend", code: `//@version=5
+indicator("Supertrend", overlay=true)
+[st, dir] = ta.supertrend(3.0, 10)
+plot(dir < 0 ? st : na, "Up trend", color.green, 2, plot.style_linebr)
+plot(dir > 0 ? st : na, "Down trend", color.red, 2, plot.style_linebr)`},
+  {name: "Relative volume (20 bars)", code: `//@version=5
+indicator("RVOL (20 bars)")
+rv = volume / ta.sma(volume, 20)
+plot(rv, "RVOL", rv >= 2 ? color.orange : color.gray, 1, plot.style_columns)
+hline(1.5, "1.5x", color.gray, hline.style_dashed)`},
+  {name: "RSI 14", code: `//@version=5
+indicator("RSI 14")
+r = ta.rsi(close, 14)
+plot(r, "RSI", color.purple, 2)
+hline(70, "70", color.red, hline.style_dashed)
+hline(30, "30", color.green, hline.style_dashed)`}
+];
+
+// ---- saved scripts live in this browser only ----
+const KEY = "velax.scripts";
+const saved = () => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { return {}; } };
+const putSaved = o => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) {} };
+function fillLib() {
+  const s = saved();
+  $("lib").innerHTML = '<option value="">Pick a script: examples and your saved ones</option><optgroup label="Examples">' +
+    EXAMPLES.map((e, i) => `<option value="e${i}">${e.name}</option>`).join("") + '</optgroup>' +
+    (Object.keys(s).length ? '<optgroup label="Saved">' + Object.keys(s).map(k => `<option value="s:${k.replace(/"/g, "&quot;")}">${k.replace(/</g, "&lt;")}</option>`).join("") + '</optgroup>' : "");
+}
+const say = (t, cls = "") => { $("msg").textContent = t; $("msg").className = cls; };
+
+function start() {
+  if (window.__velaxMissing || !window.VelaX) {
+    $("boot").innerHTML = "The chart library is not installed yet.<br>Run <code>install-velax.bat</code> in the app folder once (needs Node.js), then reload this tab.";
+    return;
+  }
+  let ws;
+  try {
+    ws = new VelaX.VelaWorkspace("#chart", {
+      layout: false, symbol: "NSE:NIFTY", timeframe: "5", theme: "light", live: true, timezone: "Asia/Kolkata", timeframes: TFS,
+      providers: {nse: () => NSE}, engines: {pine: () => new VelaX.PineWorkerEngine()},
+      indicators: EXAMPLES.map(e => ({name: e.name, script: e.code, enabled: false})),
+      persist: "velax-workspace"
+    });
+  } catch (e) {
+    $("boot").textContent = "The chart could not start: " + (e && e.message || e);
+    return;
+  }
+  window.velax = ws;
+  $("boot").remove();
+  $("tab").classList.remove("hide");
+
+  const added = [];
+  const drawAdded = () => {
+    $("added").innerHTML = added.length ? "" : '<div style="color:#6b7487;border-style:dashed">Nothing added from here yet.</div>';
+    added.forEach((a, i) => {
+      const row = document.createElement("div");
+      row.innerHTML = `<b></b><button>Remove</button>`;
+      row.querySelector("b").textContent = a.title;
+      row.querySelector("button").onclick = () => { try { a.handle.remove(); } catch (e) {} added.splice(i, 1); drawAdded(); };
+      $("added").appendChild(row);
+    });
+  };
+  drawAdded();
+  const panel = open => { $("pine").classList.toggle("open", open); $("tab").classList.toggle("hide", open); setTimeout(() => window.dispatchEvent(new Event("resize")), 180); };
+  $("tab").onclick = () => panel(true);
+  $("close").onclick = () => panel(false);
+  $("lib").onchange = () => {
+    const v = $("lib").value; if (!v) return;
+    if (v[0] === "e") { const e = EXAMPLES[+v.slice(1)]; $("src").value = e.code; $("nm").value = ""; }
+    else { const k = v.slice(2); $("src").value = saved()[k] || ""; $("nm").value = k; }
+    say("");
+  };
+  $("run").onclick = async () => {
+    const src = $("src").value.trim();
+    if (!src) return say("Paste or pick a script first.", "bad");
+    say("Running…");
+    try {
+      const r = await ws.chart.runIndicator(src);
+      if (r.ok) {
+        const m = /(?:indicator|strategy)\s*\(\s*["']([^"']+)["']/.exec(src);
+        const title = (m && m[1]) || (r.handle && r.handle.title) || "Script";
+        added.push({title, handle: r.handle});
+        drawAdded();
+        say("Added: " + title, "ok");
+      } else {
+        say(String((r.error && (r.error.message || r.error)) || "The script did not run."), "bad");
+      }
+    } catch (e) { say(String(e && e.message || e), "bad"); }
+  };
+  $("save").onclick = () => {
+    const src = $("src").value.trim(), nm = $("nm").value.trim();
+    if (!src) return say("Nothing to save.", "bad");
+    if (!nm) return say("Type a name to save it as.", "bad");
+    const s = saved(); s[nm] = src; putSaved(s); fillLib(); say(`Saved “${nm}” in this browser.`, "ok");
+  };
+  $("del").onclick = () => {
+    const nm = $("nm").value.trim(), s = saved();
+    if (!nm || !(nm in s)) return say("Pick one of your saved scripts first.", "bad");
+    delete s[nm]; putSaved(s); fillLib(); $("nm").value = ""; say(`Deleted “${nm}”.`, "ok");
+  };
+}
+fillLib();
+start();
+</script>
+</body>
+</html>

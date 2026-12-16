@@ -9,3 +9,5 @@ if errorlevel 1 (echo The update failed, so the patch was not applied. & pause &
 call apply-local-patch.bat
 if errorlevel 1 exit /b 1
 call apply-rvol-patch.bat
+if errorlevel 1 exit /b 1
+call apply-velax-patch.bat

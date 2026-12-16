@@ -35,6 +35,7 @@ import in_flows as INF
 import deep as DEEP
 import envfile
 import scan as SCAN
+from velax import engine as VELAX                # VELAX: the VELA chart tab (self-contained, see velax/__init__.py)
 from lt import screen as LTSC
 from lt import stock as LTS
 from lt import watch as LTW
@@ -530,6 +531,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_json(INF.option_chain(q.get("sym", "NIFTY")))
                 if u.path == "/api/in/deals":
                     return self.send_json(INF.deals(q.get("sym"), limit=12))
+            if u.path.startswith("/api/velax/"):     # VELAX
+                return self.send_json(VELAX.handle(u.path, q))
             if u.path == "/api/breadth":
                 return self.send_json(BR.view("IN"))
             if u.path == "/api/alerts":
