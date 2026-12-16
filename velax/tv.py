@@ -124,6 +124,9 @@ def search(q, offset=0):
     return {"results": rows}
 
 
+# Ids of libraries the search cannot find by name (their names are too common to rank). Each is the public id of the library on TradingView; the code itself is still fetched from TradingView.
+KNOWN_LIBS = {("tradingview", "ta"): "PUB;77c0f0012daa4ff09d68b6f3bed95a7f", ("tradingview", "relativevalue"): "PUB;6833441ada4d4ec3b4d4d90904e5e21a",
+              ("pinecoders", "time"): "PUB;8d1a7398dfe74e90b61565306a76cb60", ("tradingview", "valueattime"): "PUB;93c370b77ca04be790a370fdbf8a7f3c"}
 LIB_OK = re.compile(r"^([A-Za-z0-9_.\-]{1,40})/([A-Za-z0-9_.\-]{1,60})/([0-9]{1,4})$")
 
 
@@ -139,7 +142,7 @@ def library(path):
     if hit is not None:
         return hit
     idp = _disk("libid-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json")
-    lib_id = (_read(idp, 30 * DAY) or {}).get("id")
+    lib_id = KNOWN_LIBS.get((user.lower(), name.lower())) or (_read(idp, 30 * DAY) or {}).get("id")
     try:
         if not lib_id:
             if _read(_disk("libno-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json"), DAY) is not None:

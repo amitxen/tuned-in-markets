@@ -1724,10 +1724,10 @@ index 0000000..6cc73a8
 +}
 diff --git a/velax/tv.py b/velax/tv.py
 new file mode 100644
-index 0000000..23a838e
+index 0000000..d1e9c9c
 --- /dev/null
 +++ b/velax/tv.py
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,208 @@
 +"""VELAX: Pine Script indicators from TradingView's public script service, for the chart's Indicators dialog.
 +
 +Four read-only jobs: the list of TradingView's own built-in scripts, the source code of one script, a search of public open-source scripts, and the code of a library a script imports.
@@ -1854,6 +1854,9 @@ index 0000000..23a838e
 +    return {"results": rows}
 +
 +
++# Ids of libraries the search cannot find by name (their names are too common to rank). Each is the public id of the library on TradingView; the code itself is still fetched from TradingView.
++KNOWN_LIBS = {("tradingview", "ta"): "PUB;77c0f0012daa4ff09d68b6f3bed95a7f", ("tradingview", "relativevalue"): "PUB;6833441ada4d4ec3b4d4d90904e5e21a",
++              ("pinecoders", "time"): "PUB;8d1a7398dfe74e90b61565306a76cb60", ("tradingview", "valueattime"): "PUB;93c370b77ca04be790a370fdbf8a7f3c"}
 +LIB_OK = re.compile(r"^([A-Za-z0-9_.\-]{1,40})/([A-Za-z0-9_.\-]{1,60})/([0-9]{1,4})$")
 +
 +
@@ -1869,7 +1872,7 @@ index 0000000..23a838e
 +    if hit is not None:
 +        return hit
 +    idp = _disk("libid-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json")
-+    lib_id = (_read(idp, 30 * DAY) or {}).get("id")
++    lib_id = KNOWN_LIBS.get((user.lower(), name.lower())) or (_read(idp, 30 * DAY) or {}).get("id")
 +    try:
 +        if not lib_id:
 +            if _read(_disk("libno-" + re.sub(r"[^A-Za-z0-9]", "_", user + "_" + name) + ".json"), DAY) is not None:
@@ -1974,10 +1977,10 @@ index 6278196..a0b550f 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..6cb4a49
+index 0000000..95c25dc
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,814 @@
+@@ -0,0 +1,812 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -2513,10 +2516,8 @@ index 0000000..6cb4a49
 +const DLG = {sec: "tv", chip: "study", q: "", tv: null, tvErr: "", native: null, comm: {q: "", rows: null, err: "", busy: 0}, timer: 0};
 +const SECS = [["PERSONAL"], ["fav", "Favorites"], ["mine", "My scripts"], ["chart", "On chart"], ["BUILT-IN"], ["tv", "TradingView technicals"], ["native", "Vela native"], ["COMMUNITY"], ["comm", "TradingView search"]];
 +// TradingView built-ins that did not run in this chart's engine when every one was tried (Dec 2026, on NIFTY and RELIANCE): shown dimmed, with why.
-+const NEED_TA = ["STD;Aroon_Oscillator", "STD;Chandelier_Exit", "STD;Kaufmans_Adaptive_Moving_Average", "STD;Net%1Volume", "STD;Price_Momentum_Oscillator", "STD;Prings_Special_K", "STD;Relative%1Volume%1at%1Time", "STD;Ulcer_Index", "STD;UP_DOWN_Volume"];
 +const TV_NO = {};
-+NEED_TA.forEach(i => TV_NO[i] = "Needs TradingView's ta library, which TradingView does not list publicly");
-+["STD;Performance", "STD;Technical%1Ratings", "STD;Technical%1Ratings%1Strategy"].forEach(i => TV_NO[i] = "Its library does not run on this engine yet");
++["STD;Performance", "STD;Technical%1Ratings"].forEach(i => TV_NO[i] = "Its library does not run on this engine yet");
 +["STD;Auto_Key_Levels", "STD;Auto_Trend_Detector"].forEach(i => TV_NO[i] = "Protected: TradingView keeps its code private");
 +Object.assign(TV_NO, {"STD;Multi-Time%Period%Charts": "Does not run on this engine yet", "STD;Open%Interest": "Needs futures open-interest data, which this chart does not have", "STD;Rob%1Booker%1ADX%1Breakout%1Strategy": "Does not run on this engine yet", "STD;Seasonality": "Does not run on this engine yet"});
 +const favs = () => LS.get(FAV_KEY, []);
