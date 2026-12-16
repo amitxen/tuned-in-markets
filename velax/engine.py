@@ -5,6 +5,7 @@ import time
 import urllib.parse
 
 from sm import market as M
+from velax import brokers as BR
 
 NSE_LIST = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=" + urllib.parse.quote("NIFTY 500")
 YF = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}&includePrePost=false"
@@ -47,7 +48,7 @@ def bars(sym, tf):
         out.append([int(t) * 1000, round(o, 4), round(h, 4), round(l, 4), round(c, 4), int(v or 0)])
     m = d.get("meta") or {}
     res = {"sym": sym.upper(), "tf": tf, "bars": out, "prev_close": m.get("chartPreviousClose"), "name": m.get("longName") or m.get("shortName") or sym.upper(),
-           "fetched": int(time.time())}
+           "fetched": int(time.time()), "source": "yahoo"}
     CACHE[key] = (time.time(), res)
     if len(CACHE) > 200:
         CACHE.pop(next(iter(CACHE)))
@@ -74,9 +75,17 @@ def symbols():
     return rows
 
 
-def handle(path, q):
+def handle(path, q, body=None, req=None):
     if path == "/api/velax/bars":
-        return bars(q.get("sym", ""), q.get("tf", "5"))
+        sym, tf, src = q.get("sym", ""), q.get("tf", "5"), q.get("source", "yahoo")
+        if src in BR.FIELDS:                                  # a broker was asked for; Yahoo is the safety net, and the answer says so
+            r = BR.bars(src, sym, tf)
+            if "error" not in r:
+                return r
+            return {**bars(sym, tf), "warn": f"{BR.NAMES[src]} did not give candles ({r['error']}) so this is Yahoo."}
+        return bars(sym, tf)
     if path == "/api/velax/symbols":
         return {"symbols": symbols()}
+    if path.startswith(("/api/velax/broker/", "/api/velax/cb/")):
+        return BR.handle(path, q, body, req)
     return {"error": "not found"}

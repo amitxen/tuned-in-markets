@@ -480,6 +480,8 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
             mk = "IN"
+            if u.path.startswith("/api/velax/"):     # VELAX: broker settings (keys go in the body, never in the address)
+                return self.send_json(VELAX.handle(u.path, q, body, self))
             if u.path == "/api/lt/watch":
                 act, sym = body.get("action"), body.get("sym", "")
                 if act == "add":
@@ -532,7 +534,13 @@ class Handler(SimpleHTTPRequestHandler):
                 if u.path == "/api/in/deals":
                     return self.send_json(INF.deals(q.get("sym"), limit=12))
             if u.path.startswith("/api/velax/"):     # VELAX
-                return self.send_json(VELAX.handle(u.path, q))
+                r = VELAX.handle(u.path, q, None, self)
+                if "_html" in r:                                 # VELAX: the page shown after a broker login
+                    b = r["_html"].encode()
+                    self.send_response(200), self.send_header("Content-Type", "text/html; charset=utf-8"), self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(b))), self.end_headers()
+                    return self.wfile.write(b)
+                return self.send_json(r)
             if u.path == "/api/breadth":
                 return self.send_json(BR.view("IN"))
             if u.path == "/api/alerts":
