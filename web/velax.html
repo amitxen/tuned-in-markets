@@ -238,6 +238,7 @@ body.hubon #dock{display:block}
 </div>
 
 <script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
+<script src="/velax/pinestyle.js"></script>
 <script>
 const $ = id => document.getElementById(id) || (PINE_ROOT && PINE_ROOT.querySelector("#" + id));     // the Pine panel can be open (and moved off the page) before the page has it attached
 const PINE_ROOT = document.getElementById("pinein");
@@ -912,6 +913,7 @@ function registerPlugins() {
   X.registerStatePersistence({key: "velax.scripts", scope: "cell",
     serialize(ctx) {
       const live = new Set(ctx.chart.indicators().map(h => h.id)), a = MINE[ctx.cellId] || [];
+      ctx.chart.indicators().forEach(h => { const x = a.find(y => y.id === h.id); if (x && typeof h.source === "string" && h.source) x.src = h.source; });   // a Style tab edit changes the running code: keep that one
       a.forEach(x => { if (live.has(x.id)) x.seen = true; });
       MINE[ctx.cellId] = a.filter(x => live.has(x.id) || !x.seen);      // one it has seen and is gone was removed by the person
       return MINE[ctx.cellId].length ? MINE[ctx.cellId].map(x => ({id: x.id, name: x.name, script: x.src})) : undefined;
@@ -1055,6 +1057,7 @@ function hubTick() {
   try { ws.cells().forEach(c => { if (hubSeen.has(c.chart)) return; hubSeen.add(c.chart); c.chart.on("bar", b => { if (b && b.close != null) { const s = bare(c.chart.market.symbol); if (s) PX[s] = b.close; } }); }); } catch (e) {}
   paintAll();                                                // cells a layout change added
   viewSync();
+  try { if (window.VelaStyle) VelaStyle.tick(ws); } catch (e) {}
   if (DOCK.open && DOCK.tab === "paper") paperRender();
 }
 function hubInit() {
@@ -1142,6 +1145,7 @@ function start() {
   window.velax = ws;
   keepLinked();
   hubInit();
+  try { if (window.VelaStyle) VelaStyle.init(() => ws); } catch (e) { console.error("[velax] style tab", e); }      // Style and Visibility tabs on a script's settings
   setLook(LOOK, FONT, false);                                // a saved workspace brings its own theme back; ours wins
   $("boot").remove();
   replayBar();
