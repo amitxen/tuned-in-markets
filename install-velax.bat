@@ -14,6 +14,7 @@ if errorlevel 1 (
   echo npm install failed.
   exit /b 1
 )
+node patch-vela.js
 if not exist ..\web\velax\vendor mkdir ..\web\velax\vendor
 call node_modules\.bin\esbuild entry.js --bundle --format=iife --platform=browser --minify --legal-comments=eof --outfile=..\web\velax\vendor\velax.bundle.js --log-level=warning
 if errorlevel 1 (
