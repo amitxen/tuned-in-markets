@@ -1977,10 +1977,10 @@ index 6278196..a0b550f 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..f284cc0
+index 0000000..1fef602
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,1152 @@
+@@ -0,0 +1,1185 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -2912,7 +2912,39 @@ index 0000000..f284cc0
 +// With more than one chart open, zoom/pan (candle size) and the crosshair follow on every chart. Vela has the links, they only need switching on;
 +// a saved workspace or layout brings its own (usually off) setting back, so this runs after each of those too.
 +function keepLinked() {
-+  try { ws.sync.set("viewport", true); ws.sync.set("crosshair", true); } catch (e) { console.error("[velax] sync", e); }
++  try { ws.sync.set("viewport", false); ws.sync.set("crosshair", true); } catch (e) { console.error("[velax] sync", e); }   // zoom and pan are kept by viewSync below
++}
++// Zoom, pan and the blank space past the newest candle on every chart. Vela's own viewport link only passes the time range, which stops at the
++// newest candle, so a chart dragged into the empty future left the others flush against the edge, and candle sizes differed between charts.
++// This copies the exact candle size and right-hand offset to every chart that shows the same timeframe, and the time range to the others.
++const VS = {subs: new WeakSet(), busy: false, pend: 0, src: null, input: 0};
++["pointerdown", "pointerup", "wheel", "keydown", "touchstart"].forEach(t => document.addEventListener(t, () => { VS.input = Date.now(); }, true));
++document.addEventListener("pointermove", e => { if (e.buttons) VS.input = Date.now(); }, true);
++const vsTf = ch => { try { return String(ch.market.timeframe); } catch (e) { return ""; } };
++function vsPut(from, to) {
++  if (!from || !to || from === to) return;
++  VS.busy = true;
++  try {
++    if (vsTf(from) === vsTf(to)) {
++      const v = from.rendererPort.coords.getViewport(), w = to.rendererPort.coords.getViewport();
++      if (Math.abs(w.barSpacing - v.barSpacing) > v.barSpacing * 0.003 || Math.abs(w.rightOffset - v.rightOffset) > 0.05) to.rendererPort.applyViewport({barSpacing: v.barSpacing, rightOffset: v.rightOffset});
++    } else {                                                  // another timeframe: line the time range up (right edge first)
++      const r = from.getVisibleRange(), q = to.getVisibleRange();
++      if (r && (!q || Math.abs(q.to - r.to) + Math.abs(q.from - r.from) > (r.to - r.from) * 0.03)) to.setVisibleRange(r);
++    }
++  } catch (e) {} finally { VS.busy = false; }
++}
++function viewSync() {
++  let cs; try { cs = ws.cells().map(c => c.chart); } catch (e) { return; }
++  cs.forEach(ch => {
++    if (VS.subs.has(ch)) return; VS.subs.add(ch);
++    try { ch.rendererPort.onViewportChange(() => {
++      if (VS.busy || Date.now() - VS.input > 1500) return;    // only what the person is doing, not a chart framing itself after its data loads
++      VS.src = ch; if (VS.pend) return;
++      VS.pend = requestAnimationFrame(() => { VS.pend = 0; try { ws.cells().forEach(c => vsPut(VS.src, c.chart)); } catch (e) {} });
++    }); } catch (e) { console.error("[velax] viewSync", e); }
++  });
++  if (Date.now() - VS.input > 1500) { try { const a = ws.active.chart; cs.forEach(ch => vsPut(a, ch)); } catch (e) {} }   // idle: pull late-loading or new charts to the active one
 +}
 +// ---- TradeX-style top bar (symbol, data source, paper buy/sell, Customize, My layout) and bottom dock (Paper Trading, Strategy Tester) ----
 +const PX = {};                                             // bare ticker -> the last price seen for it
@@ -3005,6 +3037,7 @@ index 0000000..f284cc0
 +  const px = PX[a.tk]; set("hpx1", px == null ? "" : fmt(px)); set("hpx2", px == null ? "" : fmt(px));
 +  try { ws.cells().forEach(c => { if (hubSeen.has(c.chart)) return; hubSeen.add(c.chart); c.chart.on("bar", b => { if (b && b.close != null) { const s = bare(c.chart.market.symbol); if (s) PX[s] = b.close; } }); }); } catch (e) {}
 +  paintAll();                                                // cells a layout change added
++  viewSync();
 +  if (DOCK.open && DOCK.tab === "paper") paperRender();
 +}
 +function hubInit() {
