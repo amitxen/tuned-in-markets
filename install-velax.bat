@@ -21,6 +21,7 @@ if errorlevel 1 (
   echo Bundling failed.
   exit /b 1
 )
+node patch-bundle.js ..\web\velax\vendor\velax.bundle.js
 copy /y node_modules\@luxalgo\vela\LICENSE ..\web\velax\vendor\LICENSE-vela-Apache-2.0.txt >nul
 copy /y node_modules\@luxalgo\vela\NOTICE ..\web\velax\vendor\NOTICE-vela.txt >nul
 copy /y node_modules\@luxalgo\vela-pinets\LICENSE ..\web\velax\vendor\LICENSE-vela-pinets-AGPL-3.0.txt >nul

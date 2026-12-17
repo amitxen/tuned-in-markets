@@ -329,6 +329,46 @@ const NSE = {
   info() { return {name: "NSE", supportedTimeframes: TFS}; }
 };
 
+// ---- other markets (US, indices, FX, futures, Europe, Asia): a script's request.security("AMEX:SPY", ...) or an exchange-prefixed symbol lands here. The server maps the TradingView name to Yahoo. ----
+const GLOBAL_TFS = ["1", "5", "15", "30", "60", "1D", "1W", "1M"];
+let GLOBAL_LIST = null;
+const GLOBAL_PREFIXES = ["amex", "nasdaq", "nyse", "arca", "bats", "cboe", "sp", "spx", "dj", "tvc", "index", "fx", "fx_idc", "oanda", "forexcom", "saxo", "capitalcom", "pepperstone", "ice", "cme", "cme_mini", "comex", "nymex", "cbot",
+  "lse", "tse", "hkex", "xetr", "fwb", "euronext", "asx", "tsx", "bse", "sgx", "krx", "sse", "szse", "nse_dly"];
+const GSESSION = {"America/New_York": "0930-1600", "America/Chicago": "0830-1500", "Europe/London": "0800-1630", "Europe/Berlin": "0900-1730", "Europe/Paris": "0900-1730", "Asia/Tokyo": "0900-1500", "Asia/Hong_Kong": "0930-1600", "Asia/Shanghai": "0930-1500", "Asia/Kolkata": "0915-1530", "Australia/Sydney": "1000-1600", "America/Toronto": "0930-1600", "Asia/Seoul": "0900-1530", "Asia/Singapore": "0900-1700"};
+function globalProv(prefix) {
+  const P = prefix.toUpperCase(), META = {};
+  const full = tk => /:/.test(tk) ? String(tk).toUpperCase() : P + ":" + String(tk).toUpperCase();
+  const call = async (tk, tf) => {
+    const d = await (await fetch(`/api/velax/gbars?sym=${encodeURIComponent(full(tk))}&tf=${encodeURIComponent(tf)}`)).json();
+    if (d.error) throw new Error(d.error);
+    META[String(tk).toUpperCase()] = {tz: d.tz, type: d.type, currency: d.currency, name: d.name};
+    return d;
+  };
+  return {
+    async getBars(ticker, tf, range) {
+      let b = (await call(ticker, tf)).bars.map(x => ({time: x[0], open: x[1], high: x[2], low: x[3], close: x[4], volume: x[5]}));
+      if (range) {
+        if (range.from != null) b = b.filter(x => x.time >= range.from);
+        if (range.to != null) b = b.filter(x => x.time <= range.to);
+        if (range.limit) b = b.slice(-range.limit);
+      }
+      return b;
+    },
+    async listSymbols() {                          // Vela finds a provider for a bare ticker (what request.security passes the feed) through this list
+      GLOBAL_LIST = GLOBAL_LIST || fetch("/api/velax/gsymbols").then(r => r.json()).then(d => d.symbols || []).catch(() => []);
+      return (await GLOBAL_LIST).filter(s => s.p.toUpperCase() === P).map(s => ({ticker: s.s, description: s.n, type: s.t, prefix: P}));
+    },
+    async getSymbolInfo(ticker) {
+      const k = String(ticker).toUpperCase();
+      if (!META[k]) { try { await call(ticker, "1D"); } catch (e) {} }
+      const m = META[k] || {}, tz = m.tz || "America/New_York", fx = /^(CURRENCY|FUTURE|CRYPTOCURRENCY)$/.test(m.type || "") || /^(FX|OANDA|FX_IDC|FOREXCOM|SAXO|CAPITALCOM|PEPPERSTONE|ICE|CME|CME_MINI|COMEX|NYMEX|CBOT)$/.test(P);
+      return {ticker: k, tickerid: P + ":" + k, prefix: P, description: m.name || k, type: m.type === "INDEX" ? "index" : fx ? "forex" : "stock", currency: m.currency || "USD",
+              mintick: 0.01, pricescale: 100, timezone: tz, session: fx ? "24x7" : (GSESSION[tz] || "0930-1600"), timeframes: {finest: "1", default: "30", list: GLOBAL_TFS}};
+    },
+    info() { return {name: P, supportedTimeframes: GLOBAL_TFS}; }
+  };
+}
+
 // ---- example scripts (plain Pine v5) ----
 const EXAMPLES = [
   {name: "EMA 9 / 21 cross", code: `//@version=5
@@ -1132,7 +1172,7 @@ function start() {
     registerPlugins();
     ws = new X.VelaWorkspace("#chart", {
       layout: "1", symbol: "NSE:NIFTY", timeframe: "5", theme: lookTheme(LOOKS[LOOK]), live: true, timezone: "Asia/Kolkata", timeframes: MENU_TFS,
-      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider())},
+      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
       engines: {pine: () => new X.PineWorkerEngine({importResolver: libResolver})},
       sidebar: {top: ["velax.watch", "velax.ind", "velax.pine", "velax.data", "velax.layouts"], bottom: ["objects", "dataWindow", "|", "velax.fit", "velax.reload", "velax.theme", "velax.look", "velax.info"]},
       persist: "velax-workspace-2"

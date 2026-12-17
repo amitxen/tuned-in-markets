@@ -582,10 +582,10 @@ index 0000000..63d42ce
 +    return {"error": "not found"}
 diff --git a/velax/engine.py b/velax/engine.py
 new file mode 100644
-index 0000000..b75e783
+index 0000000..f81862b
 --- /dev/null
 +++ b/velax/engine.py
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,193 @@
 +"""VELAX data endpoints: the chart page's NSE candles and symbol list, the broker settings (brokers.py) and TradingView's Pine scripts (tv.py). Everything else is in the browser."""
 +import json
 +import re
@@ -598,7 +598,7 @@ index 0000000..b75e783
 +
 +NSE_LIST = "https://www.nseindia.com/api/NextApi/apiClient/marketWatchApi?functionName=getIndicesData&symbol=" + urllib.parse.quote("NIFTY 500")
 +YF = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval={}&range={}&includePrePost=false"
-+TF = {"1": ("1m", "5d"), "5": ("5m", "60d"), "15": ("15m", "60d"), "60": ("60m", "2y"), "1D": ("1d", "5y")}      # Yahoo's own limits per interval
++TF = {"1": ("1m", "5d"), "5": ("5m", "60d"), "15": ("15m", "60d"), "30": ("30m", "60d"), "60": ("60m", "2y"), "1D": ("1d", "5y")}      # Yahoo's own limits per interval (30 is for scripts that ask for it)
 +INDICES = [("NIFTY", "^NSEI", "Nifty 50"), ("BANKNIFTY", "^NSEBANK", "Nifty Bank"), ("NIFTYIT", "^CNXIT", "Nifty IT"), ("SENSEX", "^BSESN", "Sensex")]
 +SAFE = re.compile(r"^[A-Za-z0-9&\-\^_ ]{1,24}$")
 +CACHE, SYMS = {}, {"t": 0, "rows": []}
@@ -644,6 +644,101 @@ index 0000000..b75e783
 +    return res
 +
 +
++# ---- other markets, for scripts that ask for them (request.security("AMEX:SPY", ...)): TradingView names in, Yahoo candles out ----
++GTF = {"1": ("1m", "5d"), "5": ("5m", "60d"), "15": ("15m", "60d"), "30": ("30m", "60d"), "60": ("60m", "2y"), "1D": ("1d", "10y"), "1W": ("1wk", "10y"), "1M": ("1mo", "20y")}
++GALIAS = {"D": "1D", "W": "1W", "M": "1M", "1H": "60", "H": "60"}
++GSYM = {                                                   # TradingView ticker (no exchange) -> Yahoo symbol
++    "SPX": "^GSPC", "SP500": "^GSPC", "NDX": "^NDX", "IXIC": "^IXIC", "COMP": "^IXIC", "DJI": "^DJI", "DJA": "^DJI", "RUT": "^RUT", "VIX": "^VIX",
++    "NI225": "^N225", "NIKKEI": "^N225", "HSI": "^HSI", "UKX": "^FTSE", "DAX": "^GDAXI", "DEU40": "^GDAXI", "CAC40": "^FCHI", "FRA40": "^FCHI", "SHCOMP": "000001.SS",
++    "KOSPI": "^KS11", "TWII": "^TWII", "AXJO": "^AXJO", "STI": "^STI", "DXY": "DX-Y.NYB", "US10Y": "^TNX", "US05Y": "^FVX", "US30Y": "^TYX",
++    "GOLD": "GC=F", "XAUUSD": "GC=F", "SILVER": "SI=F", "XAGUSD": "SI=F", "USOIL": "CL=F", "UKOIL": "BZ=F", "NATGAS": "NG=F", "COPPER": "HG=F",
++    "BTCUSD": "BTC-USD", "ETHUSD": "ETH-USD", "NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK", "SENSEX": "^BSESN", "CNXIT": "^CNXIT",
++}
++GSUFFIX = {"LSE": ".L", "TSE": ".T", "HKEX": ".HK", "XETR": ".DE", "FWB": ".F", "EURONEXT": ".PA", "ASX": ".AX", "TSX": ".TO", "BSE": ".BO", "NSE_DLY": ".NS", "SGX": ".SI", "KRX": ".KS", "SSE": ".SS", "SZSE": ".SZ"}
++GFX = {"FX", "FX_IDC", "OANDA", "FOREXCOM", "SAXO", "CAPITALCOM", "ICE", "PEPPERSTONE"}
++GSAFE = re.compile(r"^[A-Za-z0-9&\-\^_ .=!]{1,24}$")
++
++
++# Vela hands the engine's request.security only the bare ticker, so each provider must LIST the tickers it serves. This is that list: the usual lead markets, ETFs,
++# mega caps, FX and futures. (An exchange-prefixed symbol typed on the chart works for any ticker; this list is for scripts and the search box.)
++GLIST = [
++    ("TVC", "index", [("SPX", "S&P 500"), ("NDX", "Nasdaq 100"), ("DJI", "Dow Jones Industrial"), ("IXIC", "Nasdaq Composite"), ("RUT", "Russell 2000"), ("VIX", "CBOE Volatility Index"),
++                      ("NI225", "Nikkei 225"), ("HSI", "Hang Seng"), ("UKX", "FTSE 100"), ("DAX", "DAX"), ("CAC40", "CAC 40"), ("SHCOMP", "Shanghai Composite"), ("KOSPI", "KOSPI"),
++                      ("TWII", "Taiwan Weighted"), ("AXJO", "ASX 200"), ("STI", "Straits Times"), ("DXY", "US Dollar Index"), ("US10Y", "US 10Y yield"), ("US05Y", "US 5Y yield"),
++                      ("US30Y", "US 30Y yield")]),
++    ("TVC", "futures", [("GOLD", "Gold"), ("SILVER", "Silver"), ("USOIL", "WTI crude"), ("UKOIL", "Brent crude"), ("NATGAS", "Natural gas"), ("COPPER", "Copper")]),
++    ("AMEX", "stock", [("SPY", "SPDR S&P 500 ETF"), ("DIA", "SPDR Dow Jones ETF"), ("IWM", "iShares Russell 2000 ETF"), ("GLD", "SPDR Gold"), ("SLV", "iShares Silver"), ("USO", "US Oil Fund"),
++                       ("EEM", "iShares Emerging Markets"), ("EFA", "iShares EAFE"), ("FXI", "iShares China Large-Cap"), ("INDA", "iShares MSCI India"), ("EWJ", "iShares Japan"),
++                       ("XLK", "Technology Select Sector"), ("XLF", "Financial Select Sector"), ("XLE", "Energy Select Sector"), ("XLV", "Health Care Select Sector"),
++                       ("XLY", "Consumer Discretionary Select Sector"), ("XLP", "Consumer Staples Select Sector"), ("XLI", "Industrial Select Sector"), ("XLU", "Utilities Select Sector"),
++                       ("XLB", "Materials Select Sector"), ("XLRE", "Real Estate Select Sector"), ("XLC", "Communication Services Select Sector"), ("HYG", "iShares High Yield Corporate Bond"),
++                       ("LQD", "iShares Investment Grade Corporate Bond"), ("VXX", "iPath VIX Short-Term Futures")]),
++    ("NASDAQ", "stock", [("QQQ", "Invesco QQQ"), ("TLT", "iShares 20+ Year Treasury"), ("SMH", "VanEck Semiconductor"), ("AAPL", "Apple"), ("MSFT", "Microsoft"), ("NVDA", "NVIDIA"),
++                         ("AMZN", "Amazon"), ("GOOGL", "Alphabet A"), ("META", "Meta Platforms"), ("TSLA", "Tesla"), ("AVGO", "Broadcom"), ("NFLX", "Netflix"), ("AMD", "AMD"),
++                         ("COST", "Costco"), ("INTC", "Intel")]),
++    ("NYSE", "stock", [("JPM", "JPMorgan Chase"), ("V", "Visa"), ("MA", "Mastercard"), ("WMT", "Walmart"), ("XOM", "Exxon Mobil"), ("UNH", "UnitedHealth"), ("BAC", "Bank of America"),
++                       ("HD", "Home Depot"), ("BRK.B", "Berkshire Hathaway B"), ("INFY", "Infosys ADR"), ("HDB", "HDFC Bank ADR"), ("IBN", "ICICI Bank ADR")]),
++    ("FX", "forex", [("EURUSD", "Euro / US Dollar"), ("GBPUSD", "British Pound / US Dollar"), ("USDJPY", "US Dollar / Japanese Yen"), ("USDINR", "US Dollar / Indian Rupee"),
++                     ("AUDUSD", "Australian Dollar / US Dollar"), ("USDCAD", "US Dollar / Canadian Dollar"), ("USDCHF", "US Dollar / Swiss Franc"), ("NZDUSD", "New Zealand Dollar / US Dollar"),
++                     ("EURGBP", "Euro / British Pound"), ("EURJPY", "Euro / Japanese Yen"), ("USDSGD", "US Dollar / Singapore Dollar")]),
++    ("CME_MINI", "futures", [("ES1!", "E-mini S&P 500 futures"), ("NQ1!", "E-mini Nasdaq 100 futures"), ("YM1!", "E-mini Dow futures"), ("RTY1!", "E-mini Russell 2000 futures")]),
++    ("NYMEX", "futures", [("CL1!", "Crude oil futures"), ("NG1!", "Natural gas futures")]),
++    ("COMEX", "futures", [("GC1!", "Gold futures"), ("SI1!", "Silver futures"), ("HG1!", "Copper futures")]),
++]
++
++
++def global_symbols():
++    return [{"s": t, "n": n, "t": typ, "p": pre} for pre, typ, rows in GLIST for t, n in rows]
++
++
++def global_symbol(prefix, tk):
++    tk = tk.strip().upper()
++    if prefix in GSUFFIX:
++        return tk.lstrip("0").zfill(4) + ".HK" if prefix == "HKEX" and tk.isdigit() else tk + GSUFFIX[prefix]
++    if tk in GSYM:
++        return GSYM[tk]
++    if prefix in GFX and len(tk) == 6 and tk.isalpha():
++        return tk + "=X"
++    if prefix in ("CME", "CME_MINI", "COMEX", "NYMEX", "CBOT", "ICEUS") and tk.endswith("1!"):
++        return {"ES": "ES=F", "NQ": "NQ=F", "YM": "YM=F", "RTY": "RTY=F", "CL": "CL=F", "GC": "GC=F", "SI": "SI=F", "NG": "NG=F"}.get(tk[:-2], tk[:-2] + "=F")
++    return tk.replace(".", "-")                       # BRK.B -> BRK-B
++
++
++def global_bars(full, tf):
++    """full is the TradingView name, 'AMEX:SPY' or just 'SPY'. No NSE hours filter and no .NS suffix here."""
++    tf = GALIAS.get(str(tf).upper(), tf)
++    if tf not in GTF or not GSAFE.match((full or "").split(":")[-1]):
++        return {"error": "bad symbol or timeframe"}
++    prefix, _, tk = full.upper().rpartition(":") if ":" in full else ("", "", full.upper())
++    ysym = global_symbol(prefix, tk)
++    key = ("G:" + ysym, tf)
++    hit = CACHE.get(key)
++    if hit and time.time() - hit[0] < TTL:
++        return hit[1]
++    interval, rng = GTF[tf]
++    try:
++        d = M.get_json(YF.format(urllib.parse.quote(ysym), interval, rng), 25)["chart"]["result"][0]
++    except Exception as e:
++        return {"error": f"Yahoo did not answer for {ysym}: {type(e).__name__}"}
++    q = d["indicators"]["quote"][0]
++    m = d.get("meta") or {}
++    stock = m.get("instrumentType") in ("EQUITY", "ETF") and tf not in ("1D", "1W", "1M")
++    out = []
++    for i, t in enumerate(d.get("timestamp") or []):
++        o, h, l, c, v = (q[k][i] for k in ("open", "high", "low", "close", "volume"))
++        if None in (o, h, l, c):
++            continue
++        if stock and not v and o == h == l == c:                      # the flat, volume-less closing print Yahoo adds after the last real bar
++            continue
++        out.append([int(t) * 1000, round(o, 6), round(h, 6), round(l, 6), round(c, 6), int(v or 0)])
++    res = {"sym": full.upper(), "yahoo": ysym, "tf": tf, "bars": out, "tz": m.get("exchangeTimezoneName"), "type": m.get("instrumentType"),
++           "currency": m.get("currency"), "name": m.get("longName") or m.get("shortName") or ysym, "fetched": int(time.time()), "source": "yahoo"}
++    CACHE[key] = (time.time(), res)
++    if len(CACHE) > 200:
++        CACHE.pop(next(iter(CACHE)))
++    return res
++
++
 +def symbols():
 +    """Indices plus the Nifty 500 stocks, for the search box. The list changes rarely, so it is kept on disk and refreshed once a day."""
 +    if SYMS["rows"] and time.time() - SYMS["t"] < 86400:
@@ -673,6 +768,10 @@ index 0000000..b75e783
 +                return r
 +            return {**bars(sym, tf), "warn": f"{BR.NAMES[src]} did not give candles ({r['error']}) so this is Yahoo."}
 +        return bars(sym, tf)
++    if path == "/api/velax/gbars":
++        return global_bars(q.get("sym", ""), q.get("tf", "5"))
++    if path == "/api/velax/gsymbols":
++        return {"symbols": global_symbols()}
 +    if path == "/api/velax/symbols":
 +        return {"symbols": symbols()}
 +    if path.startswith("/api/velax/tv/"):
@@ -1722,6 +1821,35 @@ index 0000000..6cc73a8
 +    "esbuild": "0.28.2"
 +  }
 +}
+diff --git a/velax/patch-bundle.js b/velax/patch-bundle.js
+new file mode 100644
+index 0000000..d7e5a3f
+--- /dev/null
++++ b/velax/patch-bundle.js
+@@ -0,0 +1,23 @@
++// Post-build step for install-velax.bat: one small fix inside the bundled Pine engine (PineTS, AGPL-3.0, inside @luxalgo/vela-pinets).
++//
++// request.security() on a symbol that trades at other hours than the chart (a US index feeding an NSE chart) returned na on every bar:
++// the engine only matched a chart bar to a secondary bar whose time window CONTAINS it. TradingView carries the last closed secondary bar
++// forward instead (gaps off). The patch keeps the exact-window match first and only when none exists falls back to the latest bar that
++// had already closed. Nothing changes for symbols whose hours overlap the chart's.
++//
++// usage: node patch-bundle.js <bundle.js>   - safe to run again; says so when the library text no longer matches.
++const fs = require("fs");
++const file = process.argv[2];
++if (!file || !fs.existsSync(file)) { console.error("patch-bundle: bundle not found: " + file); process.exit(1); }
++const OLD = "function Mp(t,e,n,r,i=!1,s=!1){for(let a=0;a<n.length;a++)if(n[a]<=t&&t<r[a])return i||s||e>=r[a]?a:a-1;return-1}";
++const NEW = "function Mp(t,e,n,r,i=!1,s=!1){let b=-1;for(let a=0;a<n.length;a++){if(n[a]<=t&&t<r[a])return i||s||e>=r[a]?a:a-1;if(r[a]<=t)b=a}return b}";
++let src = fs.readFileSync(file, "utf8");
++const hits = src.split(OLD).length - 1;
++if (hits === 1) {
++  fs.writeFileSync(file, src.replace(OLD, () => NEW));
++  console.log("patch-bundle: cross-session request.security fix applied.");
++} else if (src.includes(NEW)) {
++  console.log("patch-bundle: already applied.");
++} else {
++  console.log("patch-bundle: the engine text changed in this Pine library version (" + hits + " matches); skipped. Cross-market request.security may return na outside the chart's hours.");
++}
 diff --git a/velax/tv.py b/velax/tv.py
 new file mode 100644
 index 0000000..d1e9c9c
@@ -1977,10 +2105,10 @@ index 6278196..a0b550f 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..98b94dc
+index 0000000..86d0b96
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,1189 @@
+@@ -0,0 +1,1229 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -2311,6 +2439,46 @@ index 0000000..98b94dc
 +  },
 +  info() { return {name: "NSE", supportedTimeframes: TFS}; }
 +};
++
++// ---- other markets (US, indices, FX, futures, Europe, Asia): a script's request.security("AMEX:SPY", ...) or an exchange-prefixed symbol lands here. The server maps the TradingView name to Yahoo. ----
++const GLOBAL_TFS = ["1", "5", "15", "30", "60", "1D", "1W", "1M"];
++let GLOBAL_LIST = null;
++const GLOBAL_PREFIXES = ["amex", "nasdaq", "nyse", "arca", "bats", "cboe", "sp", "spx", "dj", "tvc", "index", "fx", "fx_idc", "oanda", "forexcom", "saxo", "capitalcom", "pepperstone", "ice", "cme", "cme_mini", "comex", "nymex", "cbot",
++  "lse", "tse", "hkex", "xetr", "fwb", "euronext", "asx", "tsx", "bse", "sgx", "krx", "sse", "szse", "nse_dly"];
++const GSESSION = {"America/New_York": "0930-1600", "America/Chicago": "0830-1500", "Europe/London": "0800-1630", "Europe/Berlin": "0900-1730", "Europe/Paris": "0900-1730", "Asia/Tokyo": "0900-1500", "Asia/Hong_Kong": "0930-1600", "Asia/Shanghai": "0930-1500", "Asia/Kolkata": "0915-1530", "Australia/Sydney": "1000-1600", "America/Toronto": "0930-1600", "Asia/Seoul": "0900-1530", "Asia/Singapore": "0900-1700"};
++function globalProv(prefix) {
++  const P = prefix.toUpperCase(), META = {};
++  const full = tk => /:/.test(tk) ? String(tk).toUpperCase() : P + ":" + String(tk).toUpperCase();
++  const call = async (tk, tf) => {
++    const d = await (await fetch(`/api/velax/gbars?sym=${encodeURIComponent(full(tk))}&tf=${encodeURIComponent(tf)}`)).json();
++    if (d.error) throw new Error(d.error);
++    META[String(tk).toUpperCase()] = {tz: d.tz, type: d.type, currency: d.currency, name: d.name};
++    return d;
++  };
++  return {
++    async getBars(ticker, tf, range) {
++      let b = (await call(ticker, tf)).bars.map(x => ({time: x[0], open: x[1], high: x[2], low: x[3], close: x[4], volume: x[5]}));
++      if (range) {
++        if (range.from != null) b = b.filter(x => x.time >= range.from);
++        if (range.to != null) b = b.filter(x => x.time <= range.to);
++        if (range.limit) b = b.slice(-range.limit);
++      }
++      return b;
++    },
++    async listSymbols() {                          // Vela finds a provider for a bare ticker (what request.security passes the feed) through this list
++      GLOBAL_LIST = GLOBAL_LIST || fetch("/api/velax/gsymbols").then(r => r.json()).then(d => d.symbols || []).catch(() => []);
++      return (await GLOBAL_LIST).filter(s => s.p.toUpperCase() === P).map(s => ({ticker: s.s, description: s.n, type: s.t, prefix: P}));
++    },
++    async getSymbolInfo(ticker) {
++      const k = String(ticker).toUpperCase();
++      if (!META[k]) { try { await call(ticker, "1D"); } catch (e) {} }
++      const m = META[k] || {}, tz = m.tz || "America/New_York", fx = /^(CURRENCY|FUTURE|CRYPTOCURRENCY)$/.test(m.type || "") || /^(FX|OANDA|FX_IDC|FOREXCOM|SAXO|CAPITALCOM|PEPPERSTONE|ICE|CME|CME_MINI|COMEX|NYMEX|CBOT)$/.test(P);
++      return {ticker: k, tickerid: P + ":" + k, prefix: P, description: m.name || k, type: m.type === "INDEX" ? "index" : fx ? "forex" : "stock", currency: m.currency || "USD",
++              mintick: 0.01, pricescale: 100, timezone: tz, session: fx ? "24x7" : (GSESSION[tz] || "0930-1600"), timeframes: {finest: "1", default: "30", list: GLOBAL_TFS}};
++    },
++    info() { return {name: P, supportedTimeframes: GLOBAL_TFS}; }
++  };
++}
 +
 +// ---- example scripts (plain Pine v5) ----
 +const EXAMPLES = [
@@ -3115,7 +3283,7 @@ index 0000000..98b94dc
 +    registerPlugins();
 +    ws = new X.VelaWorkspace("#chart", {
 +      layout: "1", symbol: "NSE:NIFTY", timeframe: "5", theme: lookTheme(LOOKS[LOOK]), live: true, timezone: "Asia/Kolkata", timeframes: MENU_TFS,
-+      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider())},
++      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
 +      engines: {pine: () => new X.PineWorkerEngine({importResolver: libResolver})},
 +      sidebar: {top: ["velax.watch", "velax.ind", "velax.pine", "velax.data", "velax.layouts"], bottom: ["objects", "dataWindow", "|", "velax.fit", "velax.reload", "velax.theme", "velax.look", "velax.info"]},
 +      persist: "velax-workspace-2"
