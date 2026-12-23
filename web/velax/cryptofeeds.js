@@ -155,7 +155,7 @@
       if (seen.get(ch) === sym) return;
       const next = better(ws, ch);
       if (next && next !== sym) {
-        try { ch.setMarket({symbol: next}); seen.set(ch, next); } catch (e) { console.warn("[crypto] switch", e); }
+        try { c.setSymbol(next); seen.set(ch, next); } catch (e) { console.warn("[crypto] switch", e); }      // the cell's own switch, so its labels follow
       } else {
         try { if (ch.data.resolve(sym) && ["binance", "coinbase", "kraken", "bybit", "okx"].every(n => ch.data.symbols(n).length)) seen.set(ch, sym); } catch (e) {}
       }

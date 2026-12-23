@@ -2166,10 +2166,10 @@ index b2771b9..13c5aa3 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..8451bdb
+index 0000000..aeb8104
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,1283 @@
+@@ -0,0 +1,1293 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -3162,7 +3162,7 @@ index 0000000..8451bdb
 +const DEPTH = {"1": 9999, "3": 9999, "5": 9999, "15": 5100, "30": 2600};
 +const SLOW = 5001;                                                 // the most asked of Coinbase
 +const depthFor = (tf, venue) => { const n = DEPTH[String(tf)] || 1500; return venue === "coinbase" ? Math.min(n, SLOW) : n; };
-+const venueOf = c => { try { return String(c.chart.data.resolve(String(c.chart.market.symbol)).provider || "").toLowerCase(); } catch (e) { return ""; } };
++const venueOf = (c, symbol) => { try { return String(c.chart.data.resolve(String(symbol ?? c.chart.market.symbol)).provider || "").toLowerCase(); } catch (e) { return ""; } };
 +const ownDepth = n => !n || [25000, 15000, 1500, SLOW, ...Object.values(DEPTH)].includes(n);      // set here (now or by an earlier version), not by the person
 +// A script that reads finer candles than the chart's (CVD does: 1-minute candles under a 5-minute chart) would otherwise fetch them for the whole
 +// chart, on crypto some 90,000 of them and half a minute's wait. It gets the latest 10,000 (5,000 from the venues that hand out 300 a request):
@@ -3180,15 +3180,25 @@ index 0000000..8451bdb
 +  };
 +  o.finerCapped = true;
 +}
++// The number of candles goes in the same request as a new symbol or timeframe. Asking for it separately would cut the switch off half-way, and
++// the chart would keep the old symbol and exchange written on it.
++function deepSwitch(c, o) {
++  const set = o.setMarket.bind(o);
++  o.setMarket = next => {
++    if (next && (next.symbol !== undefined || next.timeframe !== undefined) && next.data === undefined && next.visibleRange === undefined && ownDepth(c.state.bars)) {
++      const bars = depthFor(next.timeframe ?? o.config.market.timeframe, venueOf(c, next.symbol ?? o.config.market.symbol));
++      c.state.bars = bars; next = {...next, bars};
++    }
++    return set(next);
++  };
++  o.depthHooked = true;
++}
 +function deepHistory() {
 +  const apply = () => { try { ws.cells().forEach(c => {
-+    if (!c.depthHooked) {                                            // a timeframe change must ask for that timeframe's number straight away
-+      const set = c.setTimeframe.bind(c);
-+      c.setTimeframe = tf => { if (ownDepth(c.state.bars)) c.state.bars = depthFor(tf, venueOf(c)); return set(tf); };
-+      c.depthHooked = true;
-+    }
 +    const o = c.chart.orchestrator;
 +    if (o && o.fetchSeries && !o.finerCapped) capFiner(c, o);
++    if (o && o.setMarket && !o.depthHooked) deepSwitch(c, o);
++    if (o && (o.loadingUp || o.switchingMarket)) return;             // never interrupt a load
 +    const want = depthFor(c.timeframe, venueOf(c));
 +    if (ownDepth(c.state.bars) && c.state.bars !== want) { c.state.bars = want; c.chart.setMarket({bars: want}); }
 +  }); } catch (e) { console.warn("[velax] history", e); } };
@@ -3465,7 +3475,7 @@ index 0000000..433f652
 +!cryptofeeds.js
 diff --git a/web/velax/cryptofeeds.js b/web/velax/cryptofeeds.js
 new file mode 100644
-index 0000000..19146e1
+index 0000000..d0aedae
 --- /dev/null
 +++ b/web/velax/cryptofeeds.js
 @@ -0,0 +1,187 @@
@@ -3626,7 +3636,7 @@ index 0000000..19146e1
 +      if (seen.get(ch) === sym) return;
 +      const next = better(ws, ch);
 +      if (next && next !== sym) {
-+        try { ch.setMarket({symbol: next}); seen.set(ch, next); } catch (e) { console.warn("[crypto] switch", e); }
++        try { c.setSymbol(next); seen.set(ch, next); } catch (e) { console.warn("[crypto] switch", e); }      // the cell's own switch, so its labels follow
 +      } else {
 +        try { if (ch.data.resolve(sym) && ["binance", "coinbase", "kraken", "bybit", "okx"].every(n => ch.data.symbols(n).length)) seen.set(ch, sym); } catch (e) {}
 +      }
