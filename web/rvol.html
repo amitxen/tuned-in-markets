@@ -108,7 +108,7 @@ td:first-child small{white-space:nowrap}
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const S = {t: 1.5, floor: 30, gr: "C", q: "", sort: "score", dir: -1, data: null};
+const S = {t: 1.5, floor: 30, gr: "C", q: "", sort: {bull: {k: "score", dir: -1}, bear: {k: "score", dir: -1}}, data: null};   // long and short sort on their own
 try { Object.assign(S, JSON.parse(localStorage.getItem("rvx.ui") || "{}")); } catch (e) {}
 const save = () => { try { localStorage.setItem("rvx.ui", JSON.stringify({t: S.t, floor: S.floor, gr: S.gr})); } catch (e) {} };
 const esc = x => String(x ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -177,18 +177,17 @@ function visible(side) {
   const q = S.q.trim().toUpperCase();
   return d.rows.filter(r => r.side === side && (!q || r.sym.includes(q)) && (S.gr === "all" || RANK[r.grade] >= RANK[S.gr]));
 }
-function cmp(a, b) {
-  const k = S.sort, dir = S.dir;
+const cmp = ({k, dir}) => (a, b) => {
   let x = a[k], y = b[k];
   if (k === "grade") { x = RANK[a.grade]; y = RANK[b.grade]; }
   if (k === "sym") return dir * a.sym.localeCompare(b.sym);
   if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
   if (x !== y) return dir * (x < y ? -1 : 1);
   return (b.rvol || 0) - (a.rvol || 0);
-}
+};
 function table(el, side, label) {
-  const d = S.data, all = d.rows.filter(r => r.side === side), rows = visible(side).sort(cmp);
-  const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
+  const o = S.sort[side], d = S.data, all = d.rows.filter(r => r.side === side), rows = visible(side).sort(cmp(o));
+  const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${o.k === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${o.k === k ? (o.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
   const hot = v => v != null && v >= S.t ? "hot" : "";
   const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}${smcLabels(r.sym)}${imsLabels(r.sym)}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
 <td class="l">${r.grade ? `<span class="g g${r.grade}${r.mode === "open" ? " op" : ""}" title="${r.mode === "open" ? "Opening grade: only 5 checks, as it is too early for the rest. Less reliable than a full grade." : ""}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
@@ -199,7 +198,7 @@ function table(el, side, label) {
 <td class="mono ${cls(r.vwap_pos)}">${sg(r.vwap_pos)}</td><td class="mono ${cls(r.rs)}">${sg(r.rs)}</td></tr>`).join("");
   const msg = all.length ? (S.gr !== "all" && d.m < 15 && d.live ? (d.m < 5 ? "Nothing is graded in the first 5 minutes. Pick Everything to see the raw numbers." : "Opening grades need 4 of 5 checks. Nothing qualifies yet. Pick Everything to see the raw numbers.") : `No ${label} stock passes this filter right now. Try Everything, or lower the minimum RVOL.`) : "Waiting for the first numbers.";
   el.innerHTML = `<thead><tr>${th}</tr></thead><tbody>${body}</tbody>` + (rows.length ? "" : `<tbody><tr><td colspan="${COLS.length}" class="empty">${msg}</td></tr></tbody>`);
-  el.querySelectorAll("th").forEach(h => h.onclick = () => { const k = h.dataset.k; S.dir = S.sort === k ? -S.dir : (k === "sym" ? 1 : -1); S.sort = k; draw(); });
+  el.querySelectorAll("th").forEach(h => h.onclick = () => { const k = h.dataset.k; o.dir = o.k === k ? -o.dir : (k === "sym" ? 1 : -1); o.k = k; draw(); });
   el.querySelectorAll("tr.row").forEach(tr => tr.onclick = () => window.openChart && window.openChart(tr.dataset.s));
   return {rows: rows.length, graded: all.filter(r => r.grade).length, total: all.length};
 }
