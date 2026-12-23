@@ -1,12 +1,12 @@
 diff --git a/app.py b/app.py
-index 0cbc28c..38ffd13 100644
+index 8004966..da6b8e8 100644
 --- a/app.py
 +++ b/app.py
 @@ -37,2 +37,3 @@ import envfile
  import scan as SCAN
 +from velax import engine as VELAX                # VELAX: the VELA chart tab (self-contained, see velax/__init__.py)
  from lt import screen as LTSC
-@@ -428,2 +429,7 @@ class Handler(SimpleHTTPRequestHandler):
+@@ -429,2 +430,7 @@ class Handler(SimpleHTTPRequestHandler):
  
 +    def end_headers(self):                       # VELAX: the VELA page and its chart bundle change with updates, so the browser must ask each time
 +        if self.path.startswith("/velax"):
@@ -14,12 +14,12 @@ index 0cbc28c..38ffd13 100644
 +        super().end_headers()
 +
      def send_json(self, obj, code=200):
-@@ -481,2 +487,4 @@ class Handler(SimpleHTTPRequestHandler):
+@@ -482,2 +488,4 @@ class Handler(SimpleHTTPRequestHandler):
              mk = "IN"
 +            if u.path.startswith("/api/velax/"):     # VELAX: broker settings (keys go in the body, never in the address)
 +                return self.send_json(VELAX.handle(u.path, q, body, self))
              if u.path == "/api/lt/watch":
-@@ -532,2 +540,10 @@ class Handler(SimpleHTTPRequestHandler):
+@@ -533,2 +541,10 @@ class Handler(SimpleHTTPRequestHandler):
                      return self.send_json(INF.deals(q.get("sym"), limit=12))
 +            if u.path.startswith("/api/velax/"):     # VELAX
 +                r = VELAX.handle(u.path, q, None, self)
@@ -32,10 +32,10 @@ index 0cbc28c..38ffd13 100644
              if u.path == "/api/breadth":
 diff --git a/install-velax.bat b/install-velax.bat
 new file mode 100644
-index 0000000..9d33da3
+index 0000000..844ba00
 --- /dev/null
 +++ b/install-velax.bat
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,30 @@
 +@echo off
 +rem VELAX: fetches the Vela chart library and its Pine Script addon from npm (install scripts disabled), bundles them into one browser file
 +rem and saves it in web\velax\vendor. Safe to run again. Needs Node.js. Nothing outside velax\ and web\velax\ is touched.
@@ -52,6 +52,7 @@ index 0000000..9d33da3
 +  echo npm install failed.
 +  exit /b 1
 +)
++node patch-vela.js
 +if not exist ..\web\velax\vendor mkdir ..\web\velax\vendor
 +call node_modules\.bin\esbuild entry.js --bundle --format=iife --platform=browser --minify --legal-comments=eof --outfile=..\web\velax\vendor\velax.bundle.js --log-level=warning
 +if errorlevel 1 (
@@ -74,7 +75,7 @@ index 0000000..c2658d7
 +node_modules/
 diff --git a/velax/LICENSES.md b/velax/LICENSES.md
 new file mode 100644
-index 0000000..877393f
+index 0000000..41cc30b
 --- /dev/null
 +++ b/velax/LICENSES.md
 @@ -0,0 +1,27 @@
@@ -107,7 +108,7 @@ index 0000000..877393f
 +Vela's bundled Binance, Coinbase and Hyperliquid providers (Apache-2.0, part of `@luxalgo/vela`) call those exchanges' public market-data endpoints straight from your browser. No key is used.
 diff --git a/velax/__init__.py b/velax/__init__.py
 new file mode 100644
-index 0000000..12711a9
+index 0000000..8fa2c90
 --- /dev/null
 +++ b/velax/__init__.py
 @@ -0,0 +1,15 @@
@@ -128,7 +129,7 @@ index 0000000..12711a9
 +"""
 diff --git a/velax/brokers.py b/velax/brokers.py
 new file mode 100644
-index 0000000..63d42ce
+index 0000000..55adcc2
 --- /dev/null
 +++ b/velax/brokers.py
 @@ -0,0 +1,449 @@
@@ -168,7 +169,7 @@ index 0000000..63d42ce
 +UA = {"User-Agent": "tuned-in-markets-velax"}
 +
 +# how far back, and how many days one request may span (the brokers' own limits)
-+DEPTH = {"1": 20, "5": 60, "15": 120, "60": 365, "1D": 1825}
++DEPTH = {"1": 80, "5": 80, "15": 120, "60": 365, "1D": 1825}
 +UP_TF = {"1": ("minutes", 1), "5": ("minutes", 5), "15": ("minutes", 15), "60": ("minutes", 60), "1D": ("days", 1)}
 +UP_SPAN = {"1": 28, "5": 28, "15": 28, "60": 85, "1D": 3000}
 +FY_RES = {"1": "1", "5": "5", "15": "15", "60": "60", "1D": "1D"}
@@ -583,7 +584,7 @@ index 0000000..63d42ce
 +    return {"error": "not found"}
 diff --git a/velax/engine.py b/velax/engine.py
 new file mode 100644
-index 0000000..f81862b
+index 0000000..6817db6
 --- /dev/null
 +++ b/velax/engine.py
 @@ -0,0 +1,193 @@
@@ -1912,7 +1913,7 @@ index 0000000..1db5f9c
 +console.log("patch-vela: hand cursor over script objects applied.");
 diff --git a/velax/tv.py b/velax/tv.py
 new file mode 100644
-index 0000000..d1e9c9c
+index 0000000..8f14522
 --- /dev/null
 +++ b/velax/tv.py
 @@ -0,0 +1,208 @@
@@ -2125,7 +2126,7 @@ index 0000000..d1e9c9c
 +        return link(q.get("url", ""))
 +    return {"error": "not found"}
 diff --git a/web/index.html b/web/index.html
-index 6278196..a0b550f 100644
+index b2771b9..13c5aa3 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -198,2 +198,34 @@ document.getElementById("mktnote").textContent = "NSE · 09:15 to 15:30 IST";
@@ -2165,10 +2166,10 @@ index 6278196..a0b550f 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..86d0b96
+index 0000000..6b5a956
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,1229 @@
+@@ -0,0 +1,1258 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -2386,7 +2387,10 @@ index 0000000..86d0b96
 +    <div id="dstat"></div>
 +    <div id="bk"></div>
 +    <div id="dmsg" class="msg"></div>
-+    <div class="note">This choice is for NSE symbols. Crypto symbols (Binance, Coinbase, Hyperliquid) stream straight from the exchange into your browser and need no key. Yahoo Finance is the default for NSE and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
++    <h3 style="margin-top:14px">Crypto source <span>where crypto candles come from</span></h3>   <!-- CRYPTO -->
++    <div class="seg" id="csrc" style="flex-wrap:wrap"><button data-c="auto">Auto</button><button data-c="binance">Binance</button><button data-c="coinbase">Coinbase</button><button data-c="kraken">Kraken</button><button data-c="bybit">Bybit</button><button data-c="okx">OKX</button></div>
++    <div id="cstat" class="note"></div>
++    <div class="note">The first choice is for NSE symbols. Crypto symbols (Binance, Coinbase, Kraken, Bybit, OKX, Hyperliquid) come straight from the exchange into your browser and need no key. Yahoo Finance is the default for NSE and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
 +  </div>
 +</div>
 +
@@ -2410,6 +2414,7 @@ index 0000000..86d0b96
 +
 +<script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
 +<script src="/velax/pinestyle.js"></script>
++<script src="/velax/cryptofeeds.js"></script>   <!-- CRYPTO -->
 +<script>
 +const $ = id => document.getElementById(id) || (PINE_ROOT && PINE_ROOT.querySelector("#" + id));     // the Pine panel can be open (and moved off the page) before the page has it attached
 +const PINE_ROOT = document.getElementById("pinein");
@@ -2705,7 +2710,7 @@ index 0000000..86d0b96
 +  function status() {
 +    const el = $("dstat"), nm = SOURCE === "yahoo" ? "Yahoo Finance" : BK[SOURCE].name, prov = curProvider();
 +    let t, cls = "";
-+    if (prov && prov !== "nse") t = `This chart is ${curSymbol()}, a crypto symbol: its candles stream straight from ${prov[0].toUpperCase() + prov.slice(1)} in your browser. The choice below applies to NSE symbols.`;
++    if (prov && prov !== "nse") t = `This chart is ${curSymbol()}, a crypto symbol: its candles stream straight from ${prov[0].toUpperCase() + prov.slice(1)} in your browser. Change it under Crypto source below; the first choice is for NSE symbols.`;
 +    else if (SOURCE === "yahoo") t = "The chart uses Yahoo Finance candles (the default). Nothing to set up.";
 +    else if (LAST.warn) { t = LAST.warn; cls = "warn"; }
 +    else if (LAST.source === SOURCE) { t = `The chart is using ${nm} candles.`; cls = "ok"; }
@@ -2795,6 +2800,7 @@ index 0000000..86d0b96
 +    refresh();
 +  });
 +  load().then(() => { form(); status(); });
++  if (window.VelaCrypto) VelaCrypto.panel(R);                  // CRYPTO
 +  status();
 +  return {status};
 +}
@@ -2915,7 +2921,7 @@ index 0000000..86d0b96
 +  const root = document.createElement("div");
 +  root.className = "pn";
 +  root.innerHTML = `<h3>About this chart</h3>
-+  <div class="help"><b>Markets.</b> NSE stocks and indices (Yahoo by default, Upstox or Fyers optional) and crypto from Binance, Coinbase and Hyperliquid, which need no key. Type a letter on the chart to search; <b>BINANCE:BTCUSDT</b>, <b>COINBASE:BTC-USD</b> and <b>NSE:RELIANCE</b> pick a venue.</div>
++  <div class="help"><b>Markets.</b> NSE stocks and indices (Yahoo by default, Upstox or Fyers optional) and crypto from Binance, Coinbase, Kraken, Bybit, OKX and Hyperliquid, which need no key. Type a letter on the chart to search; <b>BINANCE:BTCUSDT</b>, <b>COINBASE:BTC-USD</b> and <b>NSE:RELIANCE</b> pick a venue.</div>
 +  <div class="help"><b>Toolbar.</b> Watchlist, Indicators (also the <b>/</b> key), Pine Editor, Data source and Layouts are on the right. The topbar has the chart grid picker (1, 2, 4 or 8 charts), Replay and Alerts. Drawing tools are on the left. The bar above the chart has the symbol, data source, practice BUY / SELL, Customize (themes and font) and My layout. The dock below has Paper Trading (virtual money, kept in this browser) and the Strategy Tester (results of Pine strategies on the chart).</div>
 +  <div class="help"><b>Indicators.</b> TradingView's own built-in scripts are fetched from TradingView's public script service when you pick them and run here by the open-source PineTS engine, so a few may differ from TradingView or fail; the dialog tells you when one does.</div>
 +  <div class="note">Chart: Vela by LuxAlgo (Apache-2.0). Pine engine: PineTS and vela-pinets (AGPL-3.0). The toolbar layout follows the open-source TradeX project. TradingView and Pine Script are trademarks of TradingView, Inc.; this page is not affiliated with or endorsed by them. Candles can trail the exchange. Everything here is for your own research, not investment advice.</div>`;
@@ -3141,6 +3147,28 @@ index 0000000..86d0b96
 +}
 +// With more than one chart open, zoom/pan (candle size) and the crosshair follow on every chart. Vela has the links, they only need switching on;
 +// a saved workspace or layout brings its own (usually off) setting back, so this runs after each of those too.
++// How many candles each chart loads. The library's own default is 500 (under two days of 5-minute crypto). Indicators are calculated over every
++// candle loaded, so more history means a longer wait after changing symbol. The balance picked here: about 10,000 candles on 5-minute charts and
++// below (35 days of 5-minute crypto; NSE stops at what its source has, 60 sessions from Yahoo), which the library still loads in one pass, and about
++// 52 days on 15 and 30 minutes. Coinbase hands out candles slowly (300 a request), so its charts ask for 5,000 (17 days of 5-minute), which makes
++// them about three times quicker. A number picked under Settings, "Bars to fetch", is left alone.
++const DEPTH = {"1": 9999, "3": 9999, "5": 9999, "15": 5100, "30": 2600};
++const SLOW = 5001;                                                 // the most asked of Coinbase
++const depthFor = (tf, venue) => { const n = DEPTH[String(tf)] || 1500; return venue === "coinbase" ? Math.min(n, SLOW) : n; };
++const venueOf = c => { try { return String(c.chart.data.resolve(String(c.chart.market.symbol)).provider || "").toLowerCase(); } catch (e) { return ""; } };
++const ownDepth = n => !n || [25000, 15000, 1500, SLOW, ...Object.values(DEPTH)].includes(n);      // set here (now or by an earlier version), not by the person
++function deepHistory() {
++  const apply = () => { try { ws.cells().forEach(c => {
++    if (!c.depthHooked) {                                            // a timeframe change must ask for that timeframe's number straight away
++      const set = c.setTimeframe.bind(c);
++      c.setTimeframe = tf => { if (ownDepth(c.state.bars)) c.state.bars = depthFor(tf, venueOf(c)); return set(tf); };
++      c.depthHooked = true;
++    }
++    const want = depthFor(c.timeframe, venueOf(c));
++    if (ownDepth(c.state.bars) && c.state.bars !== want) { c.state.bars = want; c.chart.setMarket({bars: want}); }
++  }); } catch (e) { console.warn("[velax] history", e); } };
++  apply(); setInterval(apply, 1000);
++}
 +function keepLinked() {
 +  try { ws.sync.set("viewport", false); ws.sync.set("crosshair", true); } catch (e) { console.error("[velax] sync", e); }   // zoom and pan are kept by viewSync below
 +}
@@ -3343,7 +3371,7 @@ index 0000000..86d0b96
 +    registerPlugins();
 +    ws = new X.VelaWorkspace("#chart", {
 +      layout: "1", symbol: "NSE:NIFTY", timeframe: "5", theme: lookTheme(LOOKS[LOOK]), live: true, timezone: "Asia/Kolkata", timeframes: MENU_TFS,
-+      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
++      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...(window.VelaCrypto ? VelaCrypto.providers(trackPx) : {}), /* CRYPTO */ ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
 +      engines: {pine: () => new X.PineWorkerEngine({importResolver: libResolver})},
 +      sidebar: {top: ["velax.watch", "velax.ind", "velax.pine", "velax.data", "velax.layouts"], bottom: ["objects", "dataWindow", "|", "velax.fit", "velax.reload", "velax.theme", "velax.look", "velax.info"]},
 +      persist: "velax-workspace-2"
@@ -3355,8 +3383,10 @@ index 0000000..86d0b96
 +  }
 +  window.velax = ws;
 +  keepLinked();
++  deepHistory();
 +  hubInit();
-+  try { if (window.VelaStyle) VelaStyle.init(() => ws); } catch (e) { console.error("[velax] style tab", e); }      // Style and Visibility tabs on a script's settings
++  try { if (window.VelaStyle) VelaStyle.init(() => ws); } catch (e) { console.error("[velax] style tab", e); }
++  try { if (window.VelaCrypto) VelaCrypto.init(() => ws); } catch (e) { console.error("[velax] crypto", e); }      // CRYPTO      // Style and Visibility tabs on a script's settings
 +  setLook(LOOK, FONT, false);                                // a saved workspace brings its own theme back; ours wins
 +  $("boot").remove();
 +  replayBar();
@@ -3400,13 +3430,207 @@ index 0000000..86d0b96
 +</html>
 diff --git a/web/velax/.gitignore b/web/velax/.gitignore
 new file mode 100644
-index 0000000..630138c
+index 0000000..433f652
 --- /dev/null
 +++ b/web/velax/.gitignore
-@@ -0,0 +1,3 @@
+@@ -0,0 +1,4 @@
 +*
 +!.gitignore
 +!pinestyle.js
++!cryptofeeds.js
+diff --git a/web/velax/cryptofeeds.js b/web/velax/cryptofeeds.js
+new file mode 100644
+index 0000000..19146e1
+--- /dev/null
++++ b/web/velax/cryptofeeds.js
+@@ -0,0 +1,187 @@
++/* Extra crypto feeds for the VELA tab (Bybit, OKX, Kraken) and the "Crypto source" choice in the Data source panel.
++   Binance, Coinbase and Hyperliquid come with the chart library. Everything here is public market data read straight from the exchange by your
++   browser: no key, no login. To remove it: delete this file, its <script> tag and the lines in velax.html tagged "CRYPTO". */
++(function () {
++  "use strict";
++  const TFS = ["1", "3", "5", "15", "30", "60", "240", "1D", "1W"];
++  const norm = tf => String(tf).toUpperCase().replace(/^1(D|W|M)$/, "$1");
++  const json = async url => {
++    let r;
++    for (let i = 0; ; i++) {
++      r = await fetch(url, {headers: {Accept: "application/json"}});
++      if (r.status !== 429 || i >= 5) break;                       // asked too fast while loading weeks of candles: wait, then ask again
++      await new Promise(ok => setTimeout(ok, 700 * (i + 1)));
++    }
++    if (!r.ok) throw new Error(`${new URL(url).host} answered ${r.status}`);
++    return r.json();
++  };
++  const bar = (t, o, h, l, c, v) => ({time: +t, open: +o, high: +h, low: +l, close: +c, volume: +v});
++
++  // Ask for older and older pages until there are enough bars (or the exchange has no more). Every page is [bars]; `before` is in ms.
++  async function collect(page, range) {
++    const want = (range && range.limit) || 500, from = range && range.from, to = range && range.to;
++    let out = [], before = to != null ? to + 1 : null;
++    for (let i = 0; i < 40; i++) {
++      const got = await page(before, want - out.length);
++      if (!got.length) break;
++      got.sort((a, b) => a.time - b.time);
++      const older = before == null ? got : got.filter(b => b.time < before);
++      if (!older.length) break;
++      out = older.concat(out);
++      before = older[0].time;
++      if (from != null ? before <= from : out.length >= want) break;
++    }
++    if (from != null) out = out.filter(b => b.time >= from);
++    if (to != null) out = out.filter(b => b.time <= to);
++    return range && range.limit ? out.slice(-range.limit) : out;
++  }
++
++  function provider(name, load, fetchBars, tfs) {
++    let list = null;
++    const symbols = () => list || (list = load().catch(e => { list = null; console.warn("[crypto] " + name, e); return []; }));
++    const find = async t => (await symbols()).find(s => s.ticker === String(t).toUpperCase());
++    return {
++      getBars: async (ticker, tf, range) => fetchBars(String(ticker).toUpperCase(), norm(tf), range, find),
++      listSymbols: async () => (await symbols()).map(s => ({ticker: s.ticker, description: s.description, type: "crypto"})),
++      async getSymbolInfo(ticker) {
++        const k = String(ticker).toUpperCase(), s = (await find(k)) || {};
++        const tick = s.tick || 0.01;
++        return {ticker: k, tickerid: name.toUpperCase() + ":" + k, prefix: name.toUpperCase(), description: s.description || k, type: "crypto", currency: s.quote || "USD",
++                mintick: tick, pricescale: Math.max(1, Math.round(1 / tick)), timezone: "Etc/UTC", session: "24x7", timeframes: {finest: "1", default: "60", list: tfs}};
++      },
++      info() { return {name: name, supportedTimeframes: tfs}; }
++    };
++  }
++
++  // ---- Bybit (spot) ----
++  const BYBIT_TF = {"1": "1", "3": "3", "5": "5", "15": "15", "30": "30", "60": "60", "240": "240", D: "D", W: "W"};
++  const bybit = () => provider("Bybit",
++    async () => (await json("https://api.bybit.com/v5/market/instruments-info?category=spot&limit=1000")).result.list
++      .filter(s => s.status === "Trading")
++      .map(s => ({ticker: s.symbol, description: `${s.baseCoin} / ${s.quoteCoin}`, quote: s.quoteCoin, tick: +s.priceFilter.tickSize})),
++    (sym, tf, range) => {
++      if (!BYBIT_TF[tf]) throw new Error("Bybit has no " + tf + " candles");
++      return collect(async before => {
++        const d = await json(`https://api.bybit.com/v5/market/kline?category=spot&symbol=${encodeURIComponent(sym)}&interval=${BYBIT_TF[tf]}&limit=1000${before ? "&end=" + (before - 1) : ""}`);
++        if (d.retCode !== 0) throw new Error("Bybit: " + d.retMsg);
++        return d.result.list.map(r => bar(r[0], r[1], r[2], r[3], r[4], r[5]));
++      }, range);
++    }, TFS);
++
++  // ---- OKX (spot): recent candles come from one address, older ones from another ----
++  const OKX_TF = {"1": "1m", "3": "3m", "5": "5m", "15": "15m", "30": "30m", "60": "1H", "240": "4H", D: "1Dutc", W: "1Wutc"};
++  const okx = () => provider("OKX",
++    async () => (await json("https://www.okx.com/api/v5/public/instruments?instType=SPOT")).data
++      .filter(s => s.state === "live")
++      .map(s => ({ticker: s.instId, description: `${s.baseCcy} / ${s.quoteCcy}`, quote: s.quoteCcy, tick: +s.tickSz})),
++    (sym, tf, range) => {
++      if (!OKX_TF[tf]) throw new Error("OKX has no " + tf + " candles");
++      const q = `instId=${encodeURIComponent(sym)}&bar=${OKX_TF[tf]}&limit=300`;
++      let old = false;                                             // once the recent list runs out, go straight to the history one
++      return collect(async before => {
++        const after = before ? "&after=" + before : "";
++        let d = old ? null : await json(`https://www.okx.com/api/v5/market/candles?${q}${after}`);
++        if (!d || (d.code === "0" && !d.data.length && before)) { old = true; d = await json(`https://www.okx.com/api/v5/market/history-candles?${q}${after}`); }
++        if (d.code !== "0") throw new Error("OKX: " + d.msg);
++        return d.data.map(r => bar(r[0], r[1], r[2], r[3], r[4], r[5]));
++      }, range);
++    }, TFS);
++
++  // ---- Kraken (spot). Its public service only gives the latest 720 candles of each timeframe. ----
++  const KRAKEN_TF = {"1": 1, "5": 5, "15": 15, "30": 30, "60": 60, "240": 240, D: 1440, W: 10080};
++  const kname = a => a === "XBT" ? "BTC" : a === "XDG" ? "DOGE" : a;
++  const KPAIR = {};
++  const kraken = () => provider("Kraken",
++    async () => Object.values((await json("https://api.kraken.com/0/public/AssetPairs")).result)
++      .filter(p => p.wsname && (!p.status || p.status === "online"))
++      .map(p => {
++        const [base, quote] = p.wsname.split("/").map(kname);
++        KPAIR[base + quote] = p.altname;
++        return {ticker: base + quote, description: `${base} / ${quote}`, quote, tick: Math.pow(10, -p.pair_decimals)};
++      }),
++    async (sym, tf, range, find) => {
++      if (!KRAKEN_TF[tf]) throw new Error("Kraken has no " + tf + " candles");
++      await find(sym);
++      const d = await json(`https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(KPAIR[sym] || sym)}&interval=${KRAKEN_TF[tf]}`);
++      if (d.error && d.error.length) throw new Error("Kraken: " + d.error[0]);
++      const key = Object.keys(d.result).find(k => k !== "last");
++      let out = d.result[key].map(r => bar(r[0] * 1000, r[1], r[2], r[3], r[4], r[6]));
++      if (range) {
++        if (range.from != null) out = out.filter(b => b.time >= range.from);
++        if (range.to != null) out = out.filter(b => b.time <= range.to);
++        if (range.limit) out = out.slice(-range.limit);
++      }
++      return out;
++    }, TFS.filter(t => t !== "3"));
++
++  // ---- which exchange crypto charts use ----
++  const KEY = "velax.cryptosource";
++  const VENUES = {
++    binance: {label: "Binance", quote: "USDT", fmt: (b, q) => b + q},
++    coinbase: {label: "Coinbase", quote: "USD", fmt: (b, q) => b + "-" + q},
++    kraken: {label: "Kraken", quote: "USD", fmt: (b, q) => b + q},
++    bybit: {label: "Bybit", quote: "USDT", fmt: (b, q) => b + q},
++    okx: {label: "OKX", quote: "USDT", fmt: (b, q) => b + "-" + q}
++  };
++  let source = (() => { try { const v = localStorage.getItem(KEY); return VENUES[v] ? v : "auto"; } catch (e) { return "auto"; } })();
++  let getWs = () => null, seen = new WeakMap(), show = () => {};
++
++  const listed = (ws, venue, ticker) => { try { return !!ws.active.chart.data.symbols(venue).some(s => String(s.ticker).toUpperCase() === ticker); } catch (e) { return false; } };
++
++  // The symbol this chart should use instead, or null to leave it alone.
++  function better(ws, chart) {
++    let r; try { r = chart.data.resolve(String(chart.market.symbol || "")); } catch (e) { return null; }
++    if (!r || !r.provider) return null;
++    const from = String(r.provider).toLowerCase(), m = /^([A-Z0-9]+?)[-/]?(USDT|USDC|USD)$/.exec(String(r.ticker).toUpperCase());
++    if (!VENUES[from] || !m) return null;                                 // not a dollar pair on a spot exchange
++    const [, base, quote] = m;
++    const thin = from === "binance" && quote === "USD";                   // Binance's plain-USD pairs barely trade: flat candles, almost no volume
++    let to;
++    if (source === "auto") { if (!thin) return null; to = "coinbase"; }
++    else { if (from === source && !thin) return null; to = source; }
++    const v = VENUES[to];
++    for (const q of [v.quote, quote]) {
++      const t = v.fmt(base, q);
++      if (!(to === "binance" && q === "USD") && listed(ws, to, t)) return to.toUpperCase() + ":" + t;
++    }
++    return null;
++  }
++
++  function tick() {
++    const ws = getWs(); if (!ws) return;
++    let cells; try { cells = ws.cells(); } catch (e) { return; }
++    cells.forEach(c => {
++      const ch = c.chart; let sym; try { sym = String(ch.market.symbol || ""); } catch (e) { return; }
++      if (seen.get(ch) === sym) return;
++      const next = better(ws, ch);
++      if (next && next !== sym) {
++        try { ch.setMarket({symbol: next}); seen.set(ch, next); } catch (e) { console.warn("[crypto] switch", e); }
++      } else {
++        try { if (ch.data.resolve(sym) && ["binance", "coinbase", "kraken", "bybit", "okx"].every(n => ch.data.symbols(n).length)) seen.set(ch, sym); } catch (e) {}
++      }
++    });
++    show();
++  }
++
++  function panel(root) {
++    const box = root.querySelector("#csrc"), note = root.querySelector("#cstat"); if (!box) return;
++    show = () => {
++      box.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.c === source));
++      const t = source === "auto"
++        ? "Auto: each symbol comes from the exchange you pick in search. Binance's plain-USD pairs (such as BTCUSD) barely trade, so those open on Coinbase."
++        : `Every dollar crypto pair opens on ${VENUES[source].label}, whichever exchange you pick in search.` + (source === "kraken" ? " Kraken only gives its latest 720 candles." : "");
++      if (note.textContent !== t) note.textContent = t;
++    };
++    box.querySelectorAll("button").forEach(b => b.onclick = () => {
++      source = b.dataset.c; try { localStorage.setItem(KEY, source); } catch (e) {}
++      seen = new WeakMap(); tick(); show();
++    });
++    show();
++  }
++
++  window.VelaCrypto = {
++    providers: wrap => ({bybit: () => wrap(bybit()), okx: () => wrap(okx()), kraken: () => wrap(kraken())}),
++    init(ws) { getWs = ws; setInterval(tick, 700); },
++    panel
++  };
++})();
 diff --git a/web/velax/pinestyle.js b/web/velax/pinestyle.js
 new file mode 100644
 index 0000000..b7a2367

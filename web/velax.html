@@ -215,7 +215,10 @@ body.hubon #dock{display:block}
     <div id="dstat"></div>
     <div id="bk"></div>
     <div id="dmsg" class="msg"></div>
-    <div class="note">This choice is for NSE symbols. Crypto symbols (Binance, Coinbase, Hyperliquid) stream straight from the exchange into your browser and need no key. Yahoo Finance is the default for NSE and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
+    <h3 style="margin-top:14px">Crypto source <span>where crypto candles come from</span></h3>   <!-- CRYPTO -->
+    <div class="seg" id="csrc" style="flex-wrap:wrap"><button data-c="auto">Auto</button><button data-c="binance">Binance</button><button data-c="coinbase">Coinbase</button><button data-c="kraken">Kraken</button><button data-c="bybit">Bybit</button><button data-c="okx">OKX</button></div>
+    <div id="cstat" class="note"></div>
+    <div class="note">The first choice is for NSE symbols. Crypto symbols (Binance, Coinbase, Kraken, Bybit, OKX, Hyperliquid) come straight from the exchange into your browser and need no key. Yahoo Finance is the default for NSE and needs no key. If a broker does not answer, the chart shows Yahoo and says so here. Keys and tokens are saved on this computer only (data/velax/brokers.json), sent only to that broker, and cannot be changed from another device. Broker login tokens normally expire overnight, so log in again each morning. Not investment advice.</div>
   </div>
 </div>
 
@@ -239,6 +242,7 @@ body.hubon #dock{display:block}
 
 <script src="/velax/vendor/velax.bundle.js" onerror="window.__velaxMissing = true"></script>
 <script src="/velax/pinestyle.js"></script>
+<script src="/velax/cryptofeeds.js"></script>   <!-- CRYPTO -->
 <script>
 const $ = id => document.getElementById(id) || (PINE_ROOT && PINE_ROOT.querySelector("#" + id));     // the Pine panel can be open (and moved off the page) before the page has it attached
 const PINE_ROOT = document.getElementById("pinein");
@@ -534,7 +538,7 @@ function dataPanel(R) {
   function status() {
     const el = $("dstat"), nm = SOURCE === "yahoo" ? "Yahoo Finance" : BK[SOURCE].name, prov = curProvider();
     let t, cls = "";
-    if (prov && prov !== "nse") t = `This chart is ${curSymbol()}, a crypto symbol: its candles stream straight from ${prov[0].toUpperCase() + prov.slice(1)} in your browser. The choice below applies to NSE symbols.`;
+    if (prov && prov !== "nse") t = `This chart is ${curSymbol()}, a crypto symbol: its candles stream straight from ${prov[0].toUpperCase() + prov.slice(1)} in your browser. Change it under Crypto source below; the first choice is for NSE symbols.`;
     else if (SOURCE === "yahoo") t = "The chart uses Yahoo Finance candles (the default). Nothing to set up.";
     else if (LAST.warn) { t = LAST.warn; cls = "warn"; }
     else if (LAST.source === SOURCE) { t = `The chart is using ${nm} candles.`; cls = "ok"; }
@@ -624,6 +628,7 @@ function dataPanel(R) {
     refresh();
   });
   load().then(() => { form(); status(); });
+  if (window.VelaCrypto) VelaCrypto.panel(R);                  // CRYPTO
   status();
   return {status};
 }
@@ -744,7 +749,7 @@ function aboutPanel(body) {
   const root = document.createElement("div");
   root.className = "pn";
   root.innerHTML = `<h3>About this chart</h3>
-  <div class="help"><b>Markets.</b> NSE stocks and indices (Yahoo by default, Upstox or Fyers optional) and crypto from Binance, Coinbase and Hyperliquid, which need no key. Type a letter on the chart to search; <b>BINANCE:BTCUSDT</b>, <b>COINBASE:BTC-USD</b> and <b>NSE:RELIANCE</b> pick a venue.</div>
+  <div class="help"><b>Markets.</b> NSE stocks and indices (Yahoo by default, Upstox or Fyers optional) and crypto from Binance, Coinbase, Kraken, Bybit, OKX and Hyperliquid, which need no key. Type a letter on the chart to search; <b>BINANCE:BTCUSDT</b>, <b>COINBASE:BTC-USD</b> and <b>NSE:RELIANCE</b> pick a venue.</div>
   <div class="help"><b>Toolbar.</b> Watchlist, Indicators (also the <b>/</b> key), Pine Editor, Data source and Layouts are on the right. The topbar has the chart grid picker (1, 2, 4 or 8 charts), Replay and Alerts. Drawing tools are on the left. The bar above the chart has the symbol, data source, practice BUY / SELL, Customize (themes and font) and My layout. The dock below has Paper Trading (virtual money, kept in this browser) and the Strategy Tester (results of Pine strategies on the chart).</div>
   <div class="help"><b>Indicators.</b> TradingView's own built-in scripts are fetched from TradingView's public script service when you pick them and run here by the open-source PineTS engine, so a few may differ from TradingView or fail; the dialog tells you when one does.</div>
   <div class="note">Chart: Vela by LuxAlgo (Apache-2.0). Pine engine: PineTS and vela-pinets (AGPL-3.0). The toolbar layout follows the open-source TradeX project. TradingView and Pine Script are trademarks of TradingView, Inc.; this page is not affiliated with or endorsed by them. Candles can trail the exchange. Everything here is for your own research, not investment advice.</div>`;
@@ -970,6 +975,28 @@ function registerPlugins() {
 }
 // With more than one chart open, zoom/pan (candle size) and the crosshair follow on every chart. Vela has the links, they only need switching on;
 // a saved workspace or layout brings its own (usually off) setting back, so this runs after each of those too.
+// How many candles each chart loads. The library's own default is 500 (under two days of 5-minute crypto). Indicators are calculated over every
+// candle loaded, so more history means a longer wait after changing symbol. The balance picked here: about 10,000 candles on 5-minute charts and
+// below (35 days of 5-minute crypto; NSE stops at what its source has, 60 sessions from Yahoo), which the library still loads in one pass, and about
+// 52 days on 15 and 30 minutes. Coinbase hands out candles slowly (300 a request), so its charts ask for 5,000 (17 days of 5-minute), which makes
+// them about three times quicker. A number picked under Settings, "Bars to fetch", is left alone.
+const DEPTH = {"1": 9999, "3": 9999, "5": 9999, "15": 5100, "30": 2600};
+const SLOW = 5001;                                                 // the most asked of Coinbase
+const depthFor = (tf, venue) => { const n = DEPTH[String(tf)] || 1500; return venue === "coinbase" ? Math.min(n, SLOW) : n; };
+const venueOf = c => { try { return String(c.chart.data.resolve(String(c.chart.market.symbol)).provider || "").toLowerCase(); } catch (e) { return ""; } };
+const ownDepth = n => !n || [25000, 15000, 1500, SLOW, ...Object.values(DEPTH)].includes(n);      // set here (now or by an earlier version), not by the person
+function deepHistory() {
+  const apply = () => { try { ws.cells().forEach(c => {
+    if (!c.depthHooked) {                                            // a timeframe change must ask for that timeframe's number straight away
+      const set = c.setTimeframe.bind(c);
+      c.setTimeframe = tf => { if (ownDepth(c.state.bars)) c.state.bars = depthFor(tf, venueOf(c)); return set(tf); };
+      c.depthHooked = true;
+    }
+    const want = depthFor(c.timeframe, venueOf(c));
+    if (ownDepth(c.state.bars) && c.state.bars !== want) { c.state.bars = want; c.chart.setMarket({bars: want}); }
+  }); } catch (e) { console.warn("[velax] history", e); } };
+  apply(); setInterval(apply, 1000);
+}
 function keepLinked() {
   try { ws.sync.set("viewport", false); ws.sync.set("crosshair", true); } catch (e) { console.error("[velax] sync", e); }   // zoom and pan are kept by viewSync below
 }
@@ -1172,7 +1199,7 @@ function start() {
     registerPlugins();
     ws = new X.VelaWorkspace("#chart", {
       layout: "1", symbol: "NSE:NIFTY", timeframe: "5", theme: lookTheme(LOOKS[LOOK]), live: true, timezone: "Asia/Kolkata", timeframes: MENU_TFS,
-      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
+      providers: {nse: () => NSE, binance: () => trackPx(new X.BinanceProvider()), coinbase: () => trackPx(new X.CoinbaseProvider()), hyperliquid: () => trackPx(new X.HyperliquidProvider()), ...(window.VelaCrypto ? VelaCrypto.providers(trackPx) : {}), /* CRYPTO */ ...Object.fromEntries(GLOBAL_PREFIXES.map(p => [p, () => globalProv(p)]))},
       engines: {pine: () => new X.PineWorkerEngine({importResolver: libResolver})},
       sidebar: {top: ["velax.watch", "velax.ind", "velax.pine", "velax.data", "velax.layouts"], bottom: ["objects", "dataWindow", "|", "velax.fit", "velax.reload", "velax.theme", "velax.look", "velax.info"]},
       persist: "velax-workspace-2"
@@ -1184,8 +1211,10 @@ function start() {
   }
   window.velax = ws;
   keepLinked();
+  deepHistory();
   hubInit();
-  try { if (window.VelaStyle) VelaStyle.init(() => ws); } catch (e) { console.error("[velax] style tab", e); }      // Style and Visibility tabs on a script's settings
+  try { if (window.VelaStyle) VelaStyle.init(() => ws); } catch (e) { console.error("[velax] style tab", e); }
+  try { if (window.VelaCrypto) VelaCrypto.init(() => ws); } catch (e) { console.error("[velax] crypto", e); }      // CRYPTO      // Style and Visibility tabs on a script's settings
   setLook(LOOK, FONT, false);                                // a saved workspace brings its own theme back; ours wins
   $("boot").remove();
   replayBar();

@@ -34,7 +34,7 @@ VALUE = re.compile(r"^[\x21-\x7e]{1,3000}$")                 # printable, no spa
 UA = {"User-Agent": "tuned-in-markets-velax"}
 
 # how far back, and how many days one request may span (the brokers' own limits)
-DEPTH = {"1": 20, "5": 60, "15": 120, "60": 365, "1D": 1825}
+DEPTH = {"1": 80, "5": 80, "15": 120, "60": 365, "1D": 1825}
 UP_TF = {"1": ("minutes", 1), "5": ("minutes", 5), "15": ("minutes", 15), "60": ("minutes", 60), "1D": ("days", 1)}
 UP_SPAN = {"1": 28, "5": 28, "15": 28, "60": 85, "1D": 3000}
 FY_RES = {"1": "1", "5": "5", "15": "15", "60": "60", "1D": "1D"}
