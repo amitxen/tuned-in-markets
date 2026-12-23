@@ -54,6 +54,8 @@ td:first-child{white-space:normal;max-width:158px}
 td:first-child small{white-space:nowrap}
 .fl.smc.l{background:var(--upbg);color:#14733f;box-shadow:inset 0 0 0 1px #bfe3cd}
 .fl.smc.s{background:var(--downbg);color:#a82a3d;box-shadow:inset 0 0 0 1px #f3c3cb}
+.fl.ims.l{background:var(--upbg);color:#14733f;box-shadow:inset 0 0 0 1px #bfe3cd}
+.fl.ims.s{background:var(--downbg);color:#a82a3d;box-shadow:inset 0 0 0 1px #f3c3cb}
 .fl.lead{background:#ffd43b;color:#141a26;box-shadow:0 0 0 1px #d4a000}
 .fl.lag{background:var(--down);color:#fff}
 .ck{display:inline-flex;gap:2px;vertical-align:middle}
@@ -144,6 +146,32 @@ async function loadSmc() {
   } catch (e) {}                                                                       // no SMC data: simply no labels
 }
 
+// IMS labels (the Intraday Momentum Suite, modules A and B): read from the IMS feed (/api/ims/live), nothing here changes it.
+// A = direction of the stock's first 30 minutes, which the suite plans to trade in the last 30 minutes. B = direction of the US market's last 30 minutes, traded in the first 30.
+let IMS = null;
+function imsLabels(sym) {
+  if (!IMS) return "";
+  let h = "";
+  const a = IMS.a && IMS.a[sym];
+  if (a && a[0] !== 0) {
+    const up = a[0] > 0;
+    h += `<span class="fl ims ${up ? "l" : "s"}" title="IMS module A: the stock ${up ? "rose" : "fell"} ${Math.abs(a[1]).toFixed(2)}% in its first 30 minutes (09:15 to 09:45), so the suite plans a ${up ? "LONG" : "SHORT"} for the last 30 minutes (15:00 to 15:30). ${up ? "Bullish" : "Bearish"}.">A ${up ? "▲" : "▼"}</span>`;
+  }
+  const b = IMS.b;
+  if (b && b.dir !== 0) {
+    const up = b.dir > 0;
+    h += `<span class="fl ims ${up ? "l" : "s"}" title="IMS module B: the US market (SPY) ${up ? "rose" : "fell"} ${Math.abs(b.ret).toFixed(2)}% in its last 30 minutes (${esc(b.lead)}), so the suite plans a ${up ? "LONG" : "SHORT"} for the first 30 minutes of the Indian session (09:15 to 09:45). ${up ? "Bullish" : "Bearish"}. The same for every stock.">B ${up ? "▲" : "▼"}</span>`;
+  }
+  return h;
+}
+async function loadIms() {
+  if (!$("wrap").offsetParent) return;
+  try {
+    IMS = await (await fetch("/api/ims/live")).json();
+    draw();
+  } catch (e) {}                                                                       // no IMS feed: simply no labels
+}
+
 function visible(side) {
   const d = S.data; if (!d) return [];
   const q = S.q.trim().toUpperCase();
@@ -162,7 +190,7 @@ function table(el, side, label) {
   const d = S.data, all = d.rows.filter(r => r.side === side), rows = visible(side).sort(cmp);
   const th = COLS.map(([k, n, l]) => `<th class="${l ? "l" : ""} ${S.sort === k ? "on" : ""}" data-k="${k}" title="${esc(TIPS[k] || "")}">${n}${S.sort === k ? (S.dir < 0 ? " ▾" : " ▴") : ""}</th>`).join("");
   const hot = v => v != null && v >= S.t ? "hot" : "";
-  const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}${smcLabels(r.sym)}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
+  const body = rows.slice(0, 100).map(r => `<tr class="row" data-s="${esc(r.sym)}" title="${esc(r.name)} · ₹${f(r.ltp)} · avg ₹${f(r.avg_val_cr, 0)} cr a day · price is ${r.pos == null ? "–" : Math.round(r.pos * 100)}% of the way up today's range"><td><b>${esc(r.sym)}</b>${r.flags.map(x => `<span class="fl ${x === "THIN" || x === "EARLY" ? "w" : ""}">${x}</span>`).join("")}${smcLabels(r.sym)}${imsLabels(r.sym)}<small>₹${f(r.ltp)} · ${esc(r.name)}</small></td>
 <td class="l">${r.grade ? `<span class="g g${r.grade}${r.mode === "open" ? " op" : ""}" title="${r.mode === "open" ? "Opening grade: only 5 checks, as it is too early for the rest. Less reliable than a full grade." : ""}">${r.grade}</span>` : '<span class="muted">–</span>'}</td>
 <td><span class="ck" title="${r.score} of ${r.checks.length}">${r.checks.map((c, i) => `<i class="${c ? "y" : ""}" title="${esc((r.mode === "open" ? CKO : CK)[i])}"></i>`).join("")}</span> <span class="mono muted">${r.score}</span></td>
 <td class="mono ${cls(r.pct)}">${sg(r.pct)}</td>
@@ -217,6 +245,7 @@ $("sbtn").onclick = async () => {
 };
 load(); setInterval(load, 15000);
 loadSmc(); setInterval(loadSmc, 30000);
+loadIms(); setInterval(loadIms, 30000);
 </script>
 </body>
 </html>
