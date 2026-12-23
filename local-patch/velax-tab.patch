@@ -2166,10 +2166,10 @@ index b2771b9..13c5aa3 100644
  </body>
 diff --git a/web/velax.html b/web/velax.html
 new file mode 100644
-index 0000000..6b5a956
+index 0000000..8451bdb
 --- /dev/null
 +++ b/web/velax.html
-@@ -0,0 +1,1258 @@
+@@ -0,0 +1,1283 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -2632,7 +2632,7 @@ index 0000000..6b5a956
 +const MINE = {};                                           // chart cell id -> [{id, name, src, seen}]
 +const cellId = () => { const c = ws && ws.active; return (c && (c.id || c.cellId || c.name)) || "c1"; };
 +// Put a script on the chart and say what really happened: Vela can accept a script and fail a moment later, or run it and draw nothing.
-+const tell = m => { try { ws.chart.toast(m, "error"); } catch (e) {} };
++const tell = m => { try { ws.toast(m, "error", 6000); } catch (e) {} };
 +async function addScript(name, src) {
 +  const chart = ws.chart, cid = cellId();
 +  const r = await Promise.race([chart.runIndicator(src), new Promise(res => setTimeout(() => res({timeout: true}), 45000))]);
@@ -2641,10 +2641,16 @@ index 0000000..6b5a956
 +  const h = r.handle, id = h && h.id;
 +  (MINE[cid] = MINE[cid] || []).push({id, name, src, seen: true});
 +  try { ws.markStateDirty && ws.markStateDirty(); } catch (e) {}
-+  let late = "";
++  let late = "", ran = false, told = "";
 +  try {
-+    h.on("error", e => {                                   // an error after the first run: take the script off so nothing half-dead stays on the chart
-+      late = errText(e && (e.error || e));
++    h.on("error", e => {
++      const msg = errText(e && (e.error || e));
++      if (ran) {                                            // it ran fine and now fails on what is shown (no volume on NIFTY, say): it stays on the chart and runs again on the next symbol
++        const at = `${chart.market.symbol}|${msg}`;
++        if (at !== told) { told = at; tell(`${name}: ${msg}`); }
++        return;
++      }
++      late = msg;                                           // failing straight away: take it off so nothing half-dead stays on the chart
 +      const a = MINE[cid]; if (a) { const i = a.findIndex(x => x.id === id); if (i >= 0) a.splice(i, 1); }
 +      try { h.remove(); } catch (e2) {}
 +      tell(`${name} stopped: ${late}`);
@@ -2652,6 +2658,7 @@ index 0000000..6b5a956
 +  } catch (e) {}
 +  await new Promise(res => setTimeout(res, 1500));
 +  if (late) return {ok: false, error: late};
++  ran = true;
 +  let warn = "";
 +  try {
 +    const c = await h.context();
@@ -3157,6 +3164,22 @@ index 0000000..6b5a956
 +const depthFor = (tf, venue) => { const n = DEPTH[String(tf)] || 1500; return venue === "coinbase" ? Math.min(n, SLOW) : n; };
 +const venueOf = c => { try { return String(c.chart.data.resolve(String(c.chart.market.symbol)).provider || "").toLowerCase(); } catch (e) { return ""; } };
 +const ownDepth = n => !n || [25000, 15000, 1500, SLOW, ...Object.values(DEPTH)].includes(n);      // set here (now or by an earlier version), not by the person
++// A script that reads finer candles than the chart's (CVD does: 1-minute candles under a 5-minute chart) would otherwise fetch them for the whole
++// chart, on crypto some 90,000 of them and half a minute's wait. It gets the latest 10,000 (5,000 from the venues that hand out 300 a request):
++// about 7 days of 1-minute crypto. Older chart candles have no finer data, so such a script shows nothing there.
++const FINER = 10000;
++const msOf = tf => { const m = /^(\d*)([SDWM]?)$/i.exec(String(tf)); return m ? (m[1] || 1) * {"": 6e4, S: 1e3, D: 864e5, W: 6048e5, M: 2592e6}[m[2].toUpperCase()] : 0; };
++function capFiner(c, o) {
++  const get = o.fetchSeries.bind(o);
++  o.fetchSeries = (symbol, tf, range) => {
++    const fine = msOf(tf), own = msOf(c.timeframe);
++    const cap = /-(USD[TC]?|EUR|GBP|BTC|ETH)$/i.test(symbol) ? FINER / 2 : FINER;     // dashed pairs are Coinbase and OKX
++    const end = range && (range.to ?? Date.now());
++    if (range && range.from != null && fine && fine < own && end - range.from > cap * fine) range = {...range, from: end - cap * fine};
++    return get(symbol, tf, range);
++  };
++  o.finerCapped = true;
++}
 +function deepHistory() {
 +  const apply = () => { try { ws.cells().forEach(c => {
 +    if (!c.depthHooked) {                                            // a timeframe change must ask for that timeframe's number straight away
@@ -3164,6 +3187,8 @@ index 0000000..6b5a956
 +      c.setTimeframe = tf => { if (ownDepth(c.state.bars)) c.state.bars = depthFor(tf, venueOf(c)); return set(tf); };
 +      c.depthHooked = true;
 +    }
++    const o = c.chart.orchestrator;
++    if (o && o.fetchSeries && !o.finerCapped) capFiner(c, o);
 +    const want = depthFor(c.timeframe, venueOf(c));
 +    if (ownDepth(c.state.bars) && c.state.bars !== want) { c.state.bars = want; c.chart.setMarket({bars: want}); }
 +  }); } catch (e) { console.warn("[velax] history", e); } };
